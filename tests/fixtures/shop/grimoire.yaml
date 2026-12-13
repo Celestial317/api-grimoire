@@ -1,0 +1,7 @@
+surfaces:
+  storefront:
+    spec: openapi/storefront.yaml
+    apps: [storefront_app]
+  backoffice:
+    spec: openapi/backoffice.yaml
+    apps: [backoffice_app]

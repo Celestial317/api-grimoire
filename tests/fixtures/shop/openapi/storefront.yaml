@@ -1,0 +1,19 @@
+openapi: 3.0.3
+info: { title: Storefront, version: "1" }
+servers:
+  - url: https://shop.example.com/api/v1
+paths:
+  /books:
+    get:
+      operationId: listBooks
+  /books/{bookId}:
+    get:
+      operationId: getBook
+  /orders:
+    get:
+      operationId: listMyOrders
+    post:
+      operationId: placeOrder
+  /shelf:
+    get:
+      operationId: getShelf

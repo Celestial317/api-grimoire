@@ -1,0 +1,17 @@
+openapi: 3.0.3
+info: { title: Back office, version: "1" }
+servers:
+  - url: https://shop.example.com/api/v1
+paths:
+  /books:
+    post:
+      operationId: addBook
+  /books/{bookId}:
+    delete:
+      operationId: removeBook
+  /stock:
+    get:
+      operationId: listStock
+  /orders:
+    get:
+      operationId: listAllOrders

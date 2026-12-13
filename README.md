@@ -1,6 +1,6 @@
 <p>
-  <img src="assets/grimoireBook.gif" alt="Pixel art open spellbook with sparkles" width="170">
-  <img src="assets/grimoireTitle.png" alt="API-GRIMOIRE" width="560">
+  <img src="https://raw.githubusercontent.com/Celestial317/api-grimoire/main/assets/grimoireBook.gif" alt="Pixel art open spellbook with sparkles" width="170">
+  <img src="https://raw.githubusercontent.com/Celestial317/api-grimoire/main/assets/grimoireTitle.png" alt="API-GRIMOIRE" width="560">
 </p>
 
 **Your apps and your API agree on paper. This checks that they agree in code.**
@@ -439,6 +439,7 @@ It is version 0.1, and it is honest about what it does not do.
 ## 🛠 Development
 
 ```
+git clone https://github.com/Celestial317/api-grimoire
 cd api-grimoire
 python -m venv .venv
 .venv/Scripts/pip install -e . pytest

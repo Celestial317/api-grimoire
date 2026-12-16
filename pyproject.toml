@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "api-grimoire"
-version = "0.1.2"
-description = "Checks that your apps only call API routes that exist in the OpenAPI spec of their own surface."
+version = "0.2.0"
+description = "Checks that apps only call the API routes, bodies and parameters their own OpenAPI surface allows, and shows what a spec change would break."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
@@ -19,9 +19,13 @@ Issues = "https://github.com/Celestial317/api-grimoire/issues"
 
 [project.scripts]
 api-grimoire = "api_grimoire.cli:main"
+api-grimoire-mcp = "api_grimoire.mcp_server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+api_grimoire = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

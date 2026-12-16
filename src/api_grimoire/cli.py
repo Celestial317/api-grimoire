@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import sys
 from typing import List, Optional
@@ -6,11 +7,16 @@ from typing import List, Optional
 from . import __version__
 from .banner import banner_text, can_print
 from .config import DEFAULT_CONFIG_NAME, ConfigError, load_config
+from .baseline import apply_baseline, read_baseline, write_baseline
+from .diff import breaking_with_callers, changes_to_dict, diff_operations, format_changes, load_specs_at
+from .history import append_run, format_history
 from .html_report import build_html
 from .impact import find_operations
 from .init_config import run_init
+from .lint import format_issues, lint_specs
+from .outputs import check_to_json, check_to_sarif, impact_to_json, lint_to_json
 from .report import format_check, format_impact, problems_of, unchecked_of
-from .runner import run
+from .runner import RunOptions, collect, run
 from .snippets import SNIPPETS
 
 INTRO = "Checks that each app only calls API routes from its own OpenAPI surface."
@@ -22,6 +28,11 @@ quick start:
   api-grimoire check --html report.html  the same, plus a graph and matrix page
   api-grimoire impact listBooks          who calls this operation?
   api-grimoire impact GET /books         the same, by route
+  api-grimoire diff --against main       which calls would a spec change break?
+  api-grimoire lint                      problems inside the specs themselves
+  api-grimoire check --changed           only files changed since HEAD (fast, for hooks)
+  api-grimoire check --format json       for scripts and agents (also: sarif)
+  api-grimoire mcp                       serve the checks as tools to an AI agent
   api-grimoire snippet pre-commit        paste-ready hook (also: git-hook, ai-rule)
 
 {DEFAULT_CONFIG_NAME} (init writes it for you, edit it freely, paths are relative to the file):
@@ -30,7 +41,15 @@ quick start:
     storefront:                          a name you choose for this surface
       spec: openapi/storefront.yaml      the OpenAPI file of this surface
       apps: [web/src, mobile/lib]        folders whose code must only call it
+      rules:                             optional business rules for this surface
+        methods: [GET]                   this app may only read
+        forbid_tags: [admin]             never call operations with this tag
+        forbid_paths: ["/internal/*"]    never call these paths
+  wrappers: {{apiGet: GET}}                optional, your own request helpers
+  rules: {{deprecated: error}}             optional: off, warn (default) or error
   ignore: [vendor]                       optional, extra folder names to skip
+
+  A call can be skipped with a comment: // grimoire-ignore (same line or the line above).
 
 exit codes: 0 clean, 1 problems found, 2 config or usage error
 """
@@ -71,10 +90,23 @@ def build_parser() -> argparse.ArgumentParser:
 
     check_command = commands.add_parser(
         "check", parents=[shared], help="find calls that do not match the specs",
-        description="Finds calls to routes that are in no spec, in another surface, or have the wrong method.",
+        description="Finds calls to routes that are in no spec, in another surface, or have the wrong method, "
+        "and bodies, query parameters and path values that do not fit the spec.",
     )
     check_command.add_argument("--strict", action="store_true", help="also fail when a URL cannot be checked")
     check_command.add_argument("--html", metavar="FILE", help="also write the graph and matrix page to FILE")
+    check_command.add_argument("--format", choices=["text", "json", "sarif"], default="text", help="output format")
+    check_command.add_argument("--output", metavar="FILE", help="write the result to FILE instead of the screen")
+    check_command.add_argument("--changed", nargs="?", const="HEAD", metavar="REF",
+                               help="only scan files changed since a git ref (default HEAD)")
+    check_command.add_argument("--baseline", metavar="FILE", help="ignore the findings recorded in FILE")
+    check_command.add_argument("--update-baseline", metavar="FILE", help="record today's findings in FILE and exit 0")
+    check_command.add_argument("--history", metavar="FILE", help="append this run to a history file")
+    check_command.add_argument("--jobs", type=int, metavar="N", help="worker processes (default: automatic)")
+    check_command.add_argument("--cache", action="store_true", help="remember unchanged files between runs")
+    check_command.add_argument("--responses", action="store_true",
+                               help="also compare the response fields the code reads with the spec (experimental)")
+    check_command.add_argument("--stats", action="store_true", help="print how many files were read and how long it took")
 
     impact_command = commands.add_parser(
         "impact", parents=[shared], help="show who calls an operation",
@@ -83,6 +115,30 @@ def build_parser() -> argparse.ArgumentParser:
     impact_command.add_argument(
         "query", nargs="+", help="an operation id like listBooks, or a route like GET /books"
     )
+    impact_command.add_argument("--format", choices=["text", "json"], default="text", help="output format")
+
+    diff_command = commands.add_parser(
+        "diff", parents=[shared], help="show which calls a spec change would break",
+        description="Compares the specs now with the specs at a git ref and names every call in the apps "
+        "that the change would hit.",
+    )
+    diff_command.add_argument("--against", required=True, metavar="REF", help="git ref with the old specs, like main")
+    diff_command.add_argument("--format", choices=["text", "json"], default="text", help="output format")
+    diff_command.add_argument("--strict", action="store_true", help="fail on any breaking change, even an unused one")
+
+    lint_command = commands.add_parser(
+        "lint", parents=[shared], help="check the specs themselves",
+        description="Finds duplicate operation ids, parameter name conflicts and routes described differently in two surfaces.",
+    )
+    lint_command.add_argument("--format", choices=["text", "json"], default="text", help="output format")
+
+    history_command = commands.add_parser(
+        "history", help="show operations that have had no callers for several runs",
+        description="Reads a file written by check --history and lists operations that look dead.",
+    )
+    history_command.add_argument("file", help="the history file")
+
+    commands.add_parser("mcp", help="serve the checks to an AI agent over MCP (standard input and output)")
 
     snippet_command = commands.add_parser(
         "snippet", help="print a paste-ready setup block",
@@ -112,9 +168,31 @@ def main(argv: Optional[List[str]] = None) -> int:
         output = args.output or os.path.join(root, DEFAULT_CONFIG_NAME)
         return run_init(root, output, args.yes, args.force, ask, print)
 
+    if args.command == "history":
+        print(format_history(args.file))
+        return 0
+
+    if args.command == "mcp":
+        from .mcp_server import serve
+
+        serve()
+        return 0
+
     try:
         config = load_config(args.config)
-        operations_by_surface, result = run(config)
+        if args.command == "diff":
+            return run_diff(config, args)
+        if args.command == "lint":
+            return run_lint(config, args)
+
+        options = RunOptions(
+            changed_since=getattr(args, "changed", None),
+            jobs=getattr(args, "jobs", None),
+            cache=True if getattr(args, "cache", False) else None,
+            responses=True if getattr(args, "responses", False) else None,
+        )
+        operations_by_surface, result = run(config, options)
+        baseline = read_baseline(args.baseline) if getattr(args, "baseline", None) else None
     except ConfigError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 2
@@ -122,15 +200,74 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "impact":
         query = " ".join(args.query)
         matches = find_operations(operations_by_surface, query)
-        print(format_impact(query, matches, result))
+        if args.format == "json":
+            print(impact_to_json(query, matches, result))
+        else:
+            print(format_impact(query, matches, result))
         return 0
 
-    print(format_check(result))
+    if args.update_baseline:
+        count = write_baseline(args.update_baseline, result)
+        print(f"Baseline written to {args.update_baseline} with {count} finding(s).")
+        return 0
+
+    hidden = apply_baseline(result, baseline) if baseline is not None else 0
+
+    if args.history:
+        append_run(args.history, result)
+
+    text = render_check(result, args.format)
+    if args.output:
+        with open(args.output, "w", encoding="utf-8") as output_file:
+            output_file.write(text + "\n")
+        print(f"Result written to {args.output}", file=sys.stderr)
+    else:
+        print(text)
+
+    if hidden:
+        print(f"{hidden} known finding(s) hidden by the baseline.", file=sys.stderr)
+    if args.stats:
+        stats = result.stats
+        print(
+            f"Read {stats.files_scanned} files, {stats.files_cached} from cache, skipped {stats.files_skipped}, "
+            f"{stats.wrappers_found} request helper(s) detected, {stats.seconds}s.",
+            file=sys.stderr,
+        )
 
     if args.html:
         with open(args.html, "w", encoding="utf-8") as page:
             page.write(build_html(config, operations_by_surface, result))
-        print(f"Page written to {args.html}")
+        print(f"Page written to {args.html}", file=sys.stderr if args.format != "text" else sys.stdout)
 
     failed = bool(problems_of(result)) or (args.strict and bool(unchecked_of(result)))
     return 1 if failed else 0
+
+
+def render_check(result, output_format: str) -> str:
+    if output_format == "json":
+        return check_to_json(result)
+    if output_format == "sarif":
+        return check_to_sarif(result)
+    return format_check(result)
+
+
+def run_diff(config, args) -> int:
+    operations_by_surface, calls, _stats, _partial = collect(config)
+    old = load_specs_at(config, args.against)
+    changes = diff_operations(old, operations_by_surface, calls)
+
+    if args.format == "json":
+        print(json.dumps({"against": args.against, "changes": changes_to_dict(changes)}, indent=2))
+    else:
+        print(format_changes(changes))
+
+    breaking, hitting = breaking_with_callers(changes)
+    failed = breaking > 0 if args.strict else hitting > 0
+    return 1 if failed else 0
+
+
+def run_lint(config, args) -> int:
+    operations_by_surface, _calls, _stats, _partial = collect(config)
+    issues = lint_specs(operations_by_surface)
+    print(lint_to_json(issues) if args.format == "json" else format_issues(issues))
+    return 1 if any(item["severity"] == "error" for item in issues) else 0

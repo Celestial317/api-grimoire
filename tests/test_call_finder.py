@@ -75,7 +75,8 @@ def test_lookups_with_a_plain_key_are_not_api_calls():
 
 
 def test_commented_out_calls_are_ignored():
-    assert find("// fetch('/a')\n# axios.get('/b')\n * api.listBooks()") == []
+    assert find("// fetch('/a')\n/*\n * api.listBooks()\n axios.get('/b')\n*/") == []
+    assert find_calls_in_text("# requests.get('/b')", "web", "app", "file.py", KNOWN_IDS, extension=".py") == []
 
 
 def test_line_numbers_start_at_one():

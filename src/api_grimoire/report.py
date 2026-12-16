@@ -2,11 +2,18 @@ from typing import List
 
 from .models import Call, CheckResult, Finding, Operation
 
-PROBLEM_KINDS = ("unknown_route", "wrong_surface", "wrong_method")
+QUIET_KINDS = ("dynamic_url", "unused_operation")
 
 
 def problems_of(result: CheckResult) -> List[Finding]:
-    return [finding for finding in result.findings if finding.kind in PROBLEM_KINDS]
+    return [finding for finding in result.findings if finding.severity == "error"]
+
+
+def warnings_of(result: CheckResult) -> List[Finding]:
+    return [
+        finding for finding in result.findings
+        if finding.severity == "warning" and finding.kind not in QUIET_KINDS
+    ]
 
 
 def unchecked_of(result: CheckResult) -> List[Finding]:
@@ -25,7 +32,12 @@ def format_check(result: CheckResult) -> str:
     lines = []
     if problems:
         lines.append(f"Problems ({len(problems)})")
-        lines.extend(f"  {finding.file}:{finding.line}  {finding.kind}  {finding.message}" for finding in problems)
+        lines.extend(describe_finding(finding) for finding in problems)
+        lines.append("")
+    warnings = warnings_of(result)
+    if warnings:
+        lines.append(f"Warnings ({len(warnings)})")
+        lines.extend(describe_finding(finding) for finding in warnings)
         lines.append("")
     if unchecked:
         lines.append(f"Could not check ({len(unchecked)})")
@@ -37,15 +49,26 @@ def format_check(result: CheckResult) -> str:
         lines.append("")
 
     lines.append(summary_line(result))
+    if result.partial:
+        lines.append("Partial scan: only changed files were read, so unused operations are not reported.")
     return "\n".join(lines)
 
 
+def describe_finding(finding: Finding) -> str:
+    text = f"  {finding.file}:{finding.line}  {finding.kind}  {finding.message}"
+    if finding.hint:
+        text += f"  ({finding.hint})"
+    return text
+
+
 def summary_line(result: CheckResult) -> str:
-    return (
+    text = (
         f"Problems: {len(problems_of(result))}. "
         f"Could not check: {len(unchecked_of(result))}. "
         f"Not called by any app: {len(unused_of(result))}."
     )
+    warnings = len(warnings_of(result))
+    return f"{text} Warnings: {warnings}." if warnings else text
 
 
 def format_impact(query: str, matches: List[Operation], result: CheckResult) -> str:

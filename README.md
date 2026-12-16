@@ -5,9 +5,9 @@
 
 **Your apps and your API agree on paper. This checks that they agree in code.**
 
-`api-grimoire` reads your OpenAPI files and your apps' source code, and tells you every place an app calls a route it should not: a route that does not exist, a route that belongs to a different surface, or a route with the wrong HTTP method. It works with any server (Go, Django, FastAPI, Flask, Express, anything that has an OpenAPI file) and any app language.
+`api-grimoire` reads your OpenAPI files and your apps' source code, and tells you every place an app calls a route it should not: a route that does not exist, a route that belongs to a different surface, or a route with the wrong HTTP method. It also checks the request body, query parameters and path values of each call against the spec, enforces your own rules per surface, and tells you which calls a spec change would break before you merge it. It works with any server (Go, Django, FastAPI, Flask, Express, anything that has an OpenAPI file) and any app language.
 
-It is a small, fast, plain-text tool. No server to run, no account, no network calls.
+It is a small, fast, plain-text tool. No server to run, no account, no network calls, and no AI model: the same input always gives the same answer, so it is safe to run on every commit and for an AI agent to run in a loop.
 
 ---
 
@@ -20,9 +20,14 @@ It is a small, fast, plain-text tool. No server to run, no account, no network c
 - [Commands](#-commands)
 - [The config file](#-the-config-file)
 - [What it reports](#-what-it-reports)
+- [Business rules](#-business-rules)
 - [The HTML report](#-the-html-report)
 - [Impact check](#-impact-check)
+- [What breaks if the spec changes](#-what-breaks-if-the-spec-changes)
+- [Machine output](#-machine-output)
+- [Big projects](#-big-projects)
 - [Run it automatically](#-run-it-automatically)
+- [For AI agents](#-for-ai-agents)
 - [How it finds calls](#-how-it-finds-calls)
 - [Limits](#-limits)
 - [Troubleshooting](#-troubleshooting)
@@ -42,7 +47,10 @@ It gets worse when AI tools write the code. They rename a field, pick the wrong 
 |---|---|
 | Does every call in my apps match the spec of its own surface? | `api-grimoire check` |
 | What breaks if I change or remove this route? | `api-grimoire impact listBooks` |
+| What will this spec change break? | `api-grimoire diff --against main` |
+| Does an app send the right body, query and path values? | `api-grimoire check` |
 | Which routes does no app use any more? | `api-grimoire check` (see the unused list) |
+| Are the specs themselves consistent? | `api-grimoire lint` |
 | How do I get set up the first time? | `api-grimoire init` |
 
 ---
@@ -66,12 +74,6 @@ Check it works:
 
 ```
 api-grimoire --version
-```
-
-**Trying the TestPyPI build?** TestPyPI does not carry PyYAML, so pip needs the real index as a fallback:
-
-```
-pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ api-grimoire
 ```
 
 ---
@@ -189,7 +191,9 @@ The file it writes is plain YAML with comments. Open it and fix anything that lo
 Finds every call that does not match the specs.
 
 ```
-api-grimoire check [--config FILE] [--strict] [--html FILE]
+api-grimoire check [--config FILE] [--strict] [--html FILE] [--format text|json|sarif]
+                   [--output FILE] [--changed [REF]] [--baseline FILE] [--update-baseline FILE]
+                   [--history FILE] [--jobs N] [--cache] [--responses] [--stats]
 ```
 
 | Option | What it does |
@@ -197,6 +201,40 @@ api-grimoire check [--config FILE] [--strict] [--html FILE]
 | `--config FILE` | Config to use. Default is `grimoire.yaml` in the current folder. |
 | `--strict` | Also fail when a URL is built at runtime and cannot be checked. |
 | `--html FILE` | Also write the graph and matrix page. |
+| `--format` | `text` (default), `json` for scripts and agents, `sarif` for editors and code scanning. |
+| `--output FILE` | Write the result to a file instead of the screen. |
+| `--changed [REF]` | Only read files changed since a git ref (default `HEAD`). Fast enough for a pre-commit hook. If a spec changed, everything is read. Unused operations are not reported in this mode. |
+| `--baseline FILE` | Hide the findings recorded in FILE, so only new ones fail. |
+| `--update-baseline FILE` | Record today's findings in FILE and exit 0. |
+| `--history FILE` | Add this run to a log, see `history` below. |
+| `--jobs N` | Worker processes. Default is automatic: parallel from about 600 files. |
+| `--cache` | Remember unchanged files between runs. The cache lives in your user cache folder, never in your project. |
+| `--responses` | Also compare response fields the code reads with the spec. Experimental, off by default. |
+| `--stats` | Print how many files were read, how many came from the cache, and the time. |
+
+### `diff` 🔀
+
+Compares the specs now with the specs at a git ref and names every call the change would break. See [What breaks if the spec changes](#-what-breaks-if-the-spec-changes).
+
+```
+api-grimoire diff --against main [--config FILE] [--format text|json] [--strict]
+```
+
+### `lint` 🧹
+
+Checks the specs themselves, across surfaces: duplicate operation ids, operations without an id, path parameters named differently for the same route, the same route described differently in two surfaces, and an operation id that means different routes in different surfaces.
+
+```
+api-grimoire lint [--config FILE] [--format text|json]
+```
+
+### `history` 📈
+
+`check --history runs.jsonl` adds one line per run. `api-grimoire history runs.jsonl` then lists operations that had no callers in the last several runs, which is a better sign of a dead endpoint than one quiet day.
+
+### `mcp` 🔌
+
+Starts a small server on standard input and output, so an AI agent can call `check`, `impact`, `diff` and `lint` as tools. See [For AI agents](#-for-ai-agents).
 
 ### `impact` 💥
 
@@ -226,7 +264,7 @@ See [Run it automatically](#-run-it-automatically).
 | Code | Meaning |
 |---|---|
 | `0` | No problems |
-| `1` | Problems found (`check` with problems, or `--strict` with unchecked URLs, or `init` when you answered no) |
+| `1` | Problems found (`check` with problems, or `--strict` with unchecked URLs, `diff` with a breaking change that an app uses, `lint` with errors, or `init` when you answered no) |
 | `2` | The config or a spec could not be read, or the command was used wrongly |
 
 ---
@@ -254,9 +292,30 @@ ignore: [vendor]
 | Key | Meaning |
 |---|---|
 | `surfaces` | Required. One entry per surface, with a name you choose. |
-| `surfaces.NAME.spec` | Required. Path to the OpenAPI file. Yaml and json both work. |
+| `surfaces.NAME.spec` | Required. Path to the OpenAPI file, a list of files, or a folder of them. Yaml and json both work, and `$ref` links into other files are followed. |
 | `surfaces.NAME.apps` | Required. One or more folders whose code must only call this surface. |
+| `surfaces.NAME.rules` | Optional. Business rules for this surface, see [Business rules](#-business-rules). |
+| `wrappers` | Optional. Your own request helpers, see below. |
+| `clients` | Optional. Names that hold your generated API client, for example `[api, shop]`. |
+| `rules.deprecated` | Optional. `warn` (default), `error` or `off` for calls to deprecated operations. Write it as `off` in quotes, because YAML reads a bare off as false (both are accepted). |
+| `responses` | Optional. `true` turns on the response field check for every run. |
+| `jobs`, `cache` | Optional. Speed settings, see [Big projects](#-big-projects). |
 | `ignore` | Optional. Extra folder or file names to skip, on top of the built-in list. |
+
+**Your own request helpers.** Many apps send requests through a small function of their own. `api-grimoire` finds the common shape by itself: a function that takes a path and passes it to `fetch`, axios, `requests`, dio and the like. If yours is unusual, name it:
+
+```yaml
+wrappers:
+  apiGet: GET                         always GET, path is the first argument
+  send: {method_arg: 0, path_arg: 1}  send('DELETE', '/books/3')
+```
+
+**Skip one call.** Put a comment on the same line, or on the line above:
+
+```
+// grimoire-ignore
+fetch('/legacy/route')
+```
 
 **Paths are relative to the config file.** That means your specs and apps do not have to be in the same repo. If the server is next to your app repo, point at it with `..`:
 
@@ -275,22 +334,55 @@ surfaces:
 
 ## 🔎 What it reports
 
-| Finding | Meaning | Usual fix |
-|---|---|---|
-| `unknown_route` | The call matches no route in any spec. | Typo, or the route was removed. Fix the call. |
-| `wrong_surface` | The route exists, but only in another surface. The server would answer 403 or 404. | The app is using a route meant for another kind of app. Use the right route or ask for one on this surface. |
-| `wrong_method` | The path exists in the app's own spec, but not with that HTTP method. | Use the method the spec lists. The message tells you which ones are allowed. |
-| `dynamic_url` | The URL is built at runtime, so it cannot be checked. | Not a failure by default. Use `--strict` if you want it to fail. |
-| `unused_operation` | A spec operation that no app calls. | Candidate for removal, or an app that is missing from the config. |
+| Finding | Severity | Meaning | Usual fix |
+|---|---|---|---|
+| `unknown_route` | error | The call matches no route in any spec. A close route is suggested when there is one. | Typo, or the route was removed. Fix the call. |
+| `wrong_surface` | error | The route exists, but only in another surface. The server would answer 403 or 404. | Use the right route or ask for one on this surface. |
+| `wrong_method` | error | The path exists in the app's own spec, but not with that HTTP method. | Use a method the message lists. |
+| `unknown_field` | error | The request body sends a field the spec does not have. A close name is suggested. | Fix the name or update the spec. |
+| `missing_field` | error | The request body leaves out a required field. | Send it. |
+| `readonly_field` | error | The request body sends a field the spec marks read-only. | Stop sending it. |
+| `unknown_query_param` / `missing_query_param` | error | A query parameter is not in the spec, or a required one is missing. | Fix the call or the spec. |
+| `param_type_mismatch` | error | A path value written in the code does not fit the type, like `/books/abc` for an integer id. | Fix the value. |
+| `rule_violation` | error | The call breaks one of your own rules, see [Business rules](#-business-rules). | Remove the call or change the rule. |
+| `deprecated_call` | warning | The call uses a deprecated operation. Set `rules.deprecated: error` to fail on it. | Move to the replacement. |
+| `unknown_response_field` | warning | The code reads a response field the spec does not have (`--responses`). | Fix the read or the spec. |
+| `dynamic_url` | warning | The URL is built at runtime, so it cannot be checked. | Not a failure unless you use `--strict`. |
+| `unused_operation` | warning | A spec operation that no app calls. | Candidate for removal, or an app missing from the config. |
 
-Calls that cannot be checked are reported as such. The tool never guesses.
+Errors make `check` exit 1. Warnings are shown and never fail the run. Calls that cannot be checked are reported as such. The tool never guesses.
 
 **The order of questions** for each call, first answer wins:
 
-1. Is it in the app's own surface? Fine, and the operation counts as used.
+1. Is it in the app's own surface? Fine, and the operation counts as used. Then the body, query, path values and your rules are checked.
 2. Is the same method and path in another surface? `wrong_surface`.
 3. Is the path in the app's own surface with a different method? `wrong_method`.
 4. Otherwise `unknown_route`.
+
+Body checks only run when the code writes the body as an object right in the call, like `axios.post('/books', { title, price })`. A body held in a variable, or one with a spread (`{ ...book }`), is never reported as missing fields.
+
+---
+
+## 🏛 Business rules
+
+The spec says what exists. Your rules say what an app is allowed to use. They are plain config, checked on every run:
+
+```yaml
+surfaces:
+  storefront:
+    spec: openapi/storefront.yaml
+    apps: [web/src]
+    rules:
+      methods: [GET, POST]          this app may never PUT, PATCH or DELETE
+      forbid_tags: [admin, internal]  never call operations with these tags
+      forbid_paths: ["/admin/*"]      never call paths that match
+rules:
+  deprecated: error                 calls to deprecated operations fail the build
+```
+
+Tags come from the spec, so the rule follows the spec when an operation is retagged. A broken rule is a `rule_violation` error with the file and line.
+
+This covers rules about **who may call what**. It does not know your domain rules, like a refund being limited to 30 days. Those live in server logic and need tests there.
 
 ---
 
@@ -325,8 +417,77 @@ api-grimoire impact listBooks
 - The same operation id can exist in more than one surface. You get one block per surface.
 - An operation with no callers says so: changing it breaks nothing the tool can see.
 - Give a route instead of an id if you prefer: `api-grimoire impact GET /orders`.
+- `--format json` gives the same answer as data.
 
 ---
+
+## 🔀 What breaks if the spec changes
+
+Run this before a spec change is merged:
+
+```
+api-grimoire diff --against main
+```
+
+It reads the specs as they were at the git ref `main`, compares them with the specs now, and lists every difference that can break a caller, with the exact files and lines that would be hit:
+
+```
+Breaking changes (2)
+  [storefront] POST /books: body field 'isbn' is now required
+    hits 1 call(s):
+      web/src/catalog.ts:21
+  [storefront] GET /books: the operation no longer exists
+    hits 2 call(s):
+      web/src/catalog.ts:4
+      web/src/catalog.ts:12
+
+Breaking: 2. Breaking and used by an app: 2. Other: 1.
+```
+
+What it detects: removed operations, a renamed operation id, a new required body field, a body field that was removed, a new required query or path parameter, a parameter that became required or changed type, a removed query parameter, a removed response field, and (as non-breaking) new and newly deprecated operations. It exits 1 when a breaking change is used by an app. `--strict` exits 1 for any breaking change.
+
+It needs the project to be in a git repository, and the old specs to be in the same repository.
+
+---
+
+## 🧾 Machine output
+
+`--format json` gives a stable shape for scripts and agents:
+
+```json
+{
+  "tool": "api-grimoire",
+  "summary": {"problems": 1, "warnings": 0, "could_not_check": 0, "unused_operations": 3},
+  "findings": [
+    {"kind": "unknown_route", "severity": "error", "file": "web/src/a.ts", "line": 1,
+     "surface": "web", "app": "web/src", "message": "GET /api/v1/bookss is not in any spec",
+     "hint": "did you mean GET /books?"}
+  ]
+}
+```
+
+`--format sarif` is SARIF 2.1.0, which editors and code-scanning dashboards read and show next to the code.
+
+**Baselines** let you adopt the tool on a codebase that already has problems. Record today's findings once, then fail only on new ones. A finding is identified by its kind, file and message, not its line number, so moving code does not make an old finding look new.
+
+```
+api-grimoire check --update-baseline grimoire-baseline.json
+api-grimoire check --baseline grimoire-baseline.json
+```
+
+---
+
+## 🏔 Big projects
+
+| Measure | What it does |
+|---|---|
+| Parallel reading | From about 600 files the files are read by several worker processes. Set `--jobs N` or `jobs:` in the config to choose. |
+| Cache | `--cache` (or `cache: true`) remembers the result for each file by its modified time and size, so a second run only reads files that changed. The cache is stored in your user cache folder (`API_GRIMOIRE_CACHE` overrides it) and nothing is ever written into your project. |
+| Changed files only | `--changed` reads only what git says changed. It is the right mode for a pre-commit hook. |
+| Skipped files | Files over 1.5 MB and minified files are skipped, and counted in `--stats`. |
+
+---
+
 
 ## 🤖 Run it automatically
 
@@ -369,36 +530,60 @@ The same block works for `AGENTS.md`, `.cursor/rules` and `.github/copilot-instr
 ```
 ## API contract (api-grimoire)
 
-Each app may only call routes from its own surface in the OpenAPI specs.
+Each app may only call routes from its own surface in the OpenAPI specs, with the bodies and parameters the spec lists.
 
+- Never invent a route or a field. Use only what the app's spec lists.
 - Before you say a task is done, run `api-grimoire check`. It must exit 0.
-- If it reports wrong_surface, unknown_route or wrong_method, fix the call in the app. Do not change the spec just to make the check pass, unless the task is to change the API.
-- Before you rename, change or remove an API operation, run `api-grimoire impact <operationId>` and update every caller it lists.
-- Never skip, delete or silence the check to get a green result.
+- If it reports an error (unknown_route, wrong_surface, wrong_method, unknown_field, missing_field and so on), fix the call in the app. Do not change the spec just to make the check pass, unless the task is to change the API.
+- Before you rename, change or remove an API operation, run `api-grimoire impact <operationId>` and update every caller it lists. After editing a spec, run `api-grimoire diff --against main`.
+- Never skip, delete, baseline or silence the check to get a green result.
 ```
 
 Because the exit code is 0 or 1, an agent can read the result without any extra tooling.
 
 ---
 
+## 🤖 For AI agents
+
+Three ways to give an agent the tool, from lightest to richest:
+
+| Way | How |
+|---|---|
+| Instruction file | `api-grimoire snippet ai-rule >> AGENTS.md` (or `CLAUDE.md`, `.cursor/rules`). The agent runs the command itself. |
+| Skill | Copy `skills/api-grimoire` from this repository into `~/.claude/skills/` (or your project's `.claude/skills/`) for Claude Code. The skill tells the agent when to check and how to read the answer. |
+| MCP server | `api-grimoire mcp` speaks the Model Context Protocol over standard input and output and offers the tools `check`, `impact`, `diff` and `lint`, each answering in JSON. |
+
+To register the MCP server in a client that reads an `mcpServers` setting:
+
+```json
+{ "mcpServers": { "api-grimoire": { "command": "api-grimoire", "args": ["mcp"] } } }
+```
+
+Agents are best at writing code and worst at remembering every route. The tool gives them what they lack: a complete, repeatable answer from outside their context window. More in [docs/for-ai-agents.md](docs/for-ai-agents.md).
+
+---
+
 ## 🧬 How it finds calls
 
-It reads source files as plain text with a few careful patterns. There is no parser, which is why one tool works for TypeScript, JavaScript, Dart, Kotlin, Swift, Java and Python alike.
+It reads source files as text. There is no parser for each language, which is why one tool works for TypeScript, JavaScript, Dart, Kotlin, Swift, Java and Python alike. Three small steps replace what a parser would give:
+
+1. **Comments are blanked out** by a pass that knows about strings, so a comment mark inside a URL is kept and a real comment never counts.
+2. **Strings are evaluated.** A constant like `const BASE = '/api'`, a template string, string joining with `+`, a Python f-string, Dart and Kotlin `$name` interpolation, Swift `\(name)`, and URL wrappers like `Uri.parse(...)` are all worked out into a path. A part that cannot be known becomes a path parameter.
+3. **Arguments and object literals are split** with a bracket-aware scanner, to read the method option, the body fields and the query parameters.
 
 | Pattern | Examples it understands |
 |---|---|
-| A verb call with a path string | `axios.get('/books')`, `dio.post('/books', data: body)`, `requests.put('/books/1', json=body)` |
-| fetch | `fetch('/books')`, and the `method:` option next to it |
-| A generated client call | `api.listBooks()`. Only names that are real operation ids in your specs count. |
+| A verb call | `axios.get(BOOKS)`, `dio.post('/books', data: body)`, `requests.put(f'/books/{id}', json=body)`, `http.get(Uri.parse('$base/books'))` |
+| fetch and request | `fetch('/books', { method: 'POST' })`, `axios.request({ url, method })`, `session.request('PATCH', '/x')`, `AF.request(url, method: .post)` |
+| Annotations | Retrofit style `@GET("books/{id}")` |
+| A generated client call | `api.listBooks()`. Only names that are real operation ids count, and only on something that looks like an API client (a name containing api, client, sdk, service, http, backend, gateway, rpc or server). Set `clients:` to choose exactly. A method that your own file defines is never counted. |
+| Your own request helpers | Found by their definition, or named in `wrappers:` |
 
 Rules for paths:
 
-- The string must start with a slash or with http to count. So `cache.get('key')` is ignored.
-- Parts like `${id}` or `$id` become path parameters, so `/books/${id}` matches `/books/{bookId}`.
-- A leading variable such as `${baseUrl}/books` is dropped.
-- A string joined to a variable, like `'/books/' + id`, is read as `/books/{param}`.
-- Host, query string and a trailing slash are removed before matching.
-- Lines that start as comments are ignored.
+- The result must start with a slash or http to count. So `cache.get('key')` is ignored.
+- `/books/${id}` matches `/books/{bookId}`. A leading base URL variable is dropped.
+- Host, query string and a trailing slash are removed before matching, and the query names are kept for the query check.
 
 Files with these extensions are scanned: `.ts` `.tsx` `.js` `.jsx` `.mjs` `.dart` `.kt` `.swift` `.java` `.py`.
 
@@ -406,17 +591,18 @@ Files with these extensions are scanned: `.ts` `.tsx` `.js` `.jsx` `.mjs` `.dart
 
 ## 🧱 Limits
 
-It is version 0.1, and it is honest about what it does not do.
+It does a lot with text, and a few things need a real language parser or a running program. These are the honest edges:
 
 | Limit | What to know |
 |---|---|
-| It reads text, not code | A path stored in a variable is not followed. Only `fetch(variable)` is recognised and reported as a URL that cannot be checked. Other calls with a variable are simply not seen. |
+| Text, not types | It cannot know the type of a variable. A call through an object with an unusual name needs `clients:`, a helper with an unusual shape needs `wrappers:`. |
 | Any verb call with a slash path counts | `thing.get('/something')` is treated as an API call even if it is really a map lookup. |
-| Wrapper functions are invisible | A call like `request('/books')` through your own helper is not seen unless it is a plain verb call or an operation id. |
-| Routes and methods only | It does not check request fields, response shapes, auth or status codes. |
-| Specs are read from one file | References to other files are not followed. Only the `paths` section is used. |
+| Body fields only when written in place | A body built in a variable, or with a spread, is not checked field by field. |
+| Response checks are heuristic | They only follow `const res = await call(...)` then `res.data.x` and a few similar forms, which is why they are off by default. |
+| URLs from outside the file | A URL assembled from another file's function, or from data, is reported as `dynamic_url`, not guessed. |
+| Routes, shapes and your rules | It does not check status codes, auth, or domain rules such as how long a refund is allowed. |
 | One base path | The first entry of `servers` is used. |
-| `init` guesses by name | If your folders and specs share no words, it asks you. It stops at the first project file it meets, so a repo that holds many apps inside one root project needs a hand-edited config. |
+| `init` guesses by name | If your folders and specs share no words, it asks you. |
 
 ---
 
@@ -429,7 +615,10 @@ It is version 0.1, and it is honest about what it does not do.
 | `has no paths section` | That file is not an OpenAPI file, or it keeps its routes in another file. |
 | The summary shows no calls at all | The finder did not recognise how your app calls the API. Check that the app folders in the config are right, then see How it finds calls. |
 | Too many URLs that could not be checked | The app builds URLs at runtime. Not a failure unless you use `--strict`. |
-| A problem that is not a real API call | Probably a lookup like `map.get('/key')`. Rename the key, or add the folder to `ignore`. |
+| A problem that is not a real API call | Probably a lookup like `map.get('/key')`. Rename the key, add `// grimoire-ignore` above it, or add the folder to `ignore`. |
+| A generated client call is not seen | The thing it is called on has an unusual name. Add it to `clients:` in the config. |
+| `diff` says it could not read the specs at a ref | Pass a ref that exists and that holds the spec folder, for example `main` or `HEAD~1`. |
+| Rules do nothing when written with `off` | YAML reads a bare off as false. Both forms are accepted for `rules.deprecated`. |
 | `impact GET /books` reports a strange path like C:/Program Files/Git/books | Git Bash on Windows rewrites any argument that starts with a slash. Use the operation id instead (`api-grimoire impact listBooks`), set `MSYS_NO_PATHCONV=1`, or use PowerShell. |
 | `init` found no apps | Your app folders have no project file. Write the config by hand, it is five lines. |
 | `init` says the file already exists | It never overwrites silently. Add `--force`. |
@@ -452,9 +641,18 @@ The code is small on purpose. One job per file:
 |---|---|
 | `models.py` | The few data shapes everything shares |
 | `config.py` | Reads and checks `grimoire.yaml` |
-| `spec_reader.py` | OpenAPI file into a list of operations |
-| `call_finder.py` | Source files into a list of calls |
+| `spec_reader.py` | OpenAPI files, with `$ref` links, into a list of operations |
+| `source_text.py` | Comment masking, argument and object reading, string evaluation |
+| `call_finder.py` | Source text into a list of calls, including request helpers |
+| `scanner.py` | Reads many files: parallel workers, cache, skipping |
 | `checker.py` | Matches calls to operations and produces the findings |
+| `suggest.py` | The did-you-mean route |
+| `baseline.py` | Known findings that should not fail the run |
+| `diff.py` | Spec changes and the calls they break |
+| `lint.py` | Problems inside the specs |
+| `history.py` | The run log and dead-endpoint report |
+| `outputs.py` | JSON and SARIF |
+| `mcp_server.py` | The MCP server |
 | `impact.py` | Finds an operation and its callers |
 | `report.py` | The text output |
 | `html_report.py` | The graph and matrix page |

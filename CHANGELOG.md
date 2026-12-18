@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1
+
+- Running `api-grimoire` with no arguments shows a welcome screen: a boxed layout with a red and yellow open spellbook, the title, and the first commands to try. Colour is used when the terminal supports it, and `NO_COLOR=1` turns it off.
+- The `--help` banner and the HTML report use the new open spellbook.
+- Pressing Ctrl+C in `api-grimoire mcp` now stops quietly instead of printing a traceback.
+- New title image in the README, and a note on fixing a command that is not found on Windows.
+
 ## 0.2.0
 
 Everything the 0.1 limits section promised to leave out is now covered, except what needs a real language parser.

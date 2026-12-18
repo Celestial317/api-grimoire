@@ -5,7 +5,7 @@ import sys
 from typing import List, Optional
 
 from . import __version__
-from .banner import banner_text, can_print
+from .banner import banner_color_lines, banner_text, can_print, supports_color
 from .config import DEFAULT_CONFIG_NAME, ConfigError, load_config
 from .baseline import apply_baseline, read_baseline, write_baseline
 from .diff import breaking_with_callers, changes_to_dict, diff_operations, format_changes, load_specs_at
@@ -18,6 +18,7 @@ from .outputs import check_to_json, check_to_sarif, impact_to_json, lint_to_json
 from .report import format_check, format_impact, problems_of, unchecked_of
 from .runner import RunOptions, collect, run
 from .snippets import SNIPPETS
+from .welcome import welcome_text
 
 INTRO = "Checks that each app only calls API routes from its own OpenAPI surface."
 
@@ -57,9 +58,21 @@ exit codes: 0 clean, 1 problems found, 2 config or usage error
 
 def help_description() -> str:
     banner = banner_text()
-    if can_print(banner, sys.stdout.encoding or "ascii"):
-        return f"{banner}\n\n{INTRO}"
-    return INTRO
+    if not can_print(banner, sys.stdout.encoding or "ascii"):
+        return INTRO
+    if supports_color():
+        banner = "\n".join(banner_color_lines())
+    return f"{banner}\n\n{INTRO}"
+
+
+def show_welcome() -> int:
+    color = supports_color()
+    text = welcome_text(__version__, os.getcwd(), color)
+    if not can_print(text, sys.stdout.encoding or "ascii"):
+        build_parser().print_help()
+        return 0
+    print(text)
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -157,6 +170,8 @@ def ask(prompt: str) -> str:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    if (sys.argv[1:] if argv is None else argv) == []:
+        return show_welcome()
     args = build_parser().parse_args(argv)
 
     if args.command == "snippet":

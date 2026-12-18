@@ -61,5 +61,5 @@ def test_text_from_the_code_is_escaped(tmp_path):
 def test_page_header_has_the_spellbook(shop_config_path):
     page = shop_page(shop_config_path)
 
-    assert "pixel art spellbook" in page
+    assert "pixel art open spellbook" in page
     assert "<h1>api-grimoire</h1>" in page

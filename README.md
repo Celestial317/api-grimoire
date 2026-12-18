@@ -76,6 +76,10 @@ Check it works:
 api-grimoire --version
 ```
 
+Run it with no arguments and you get a welcome screen with the open spellbook and the first commands to try. Colour is used when your terminal supports it, and `NO_COLOR=1` turns it off.
+
+If your shell says the command is not found, `pip` put it in a Scripts folder that is not on your PATH (common with the Microsoft Store Python). Use `pipx install api-grimoire` and then `pipx ensurepath`, or run it as `python -m api_grimoire`, which always works.
+
 ---
 
 ## 🚀 Quick start
@@ -658,7 +662,8 @@ The code is small on purpose. One job per file:
 | `html_report.py` | The graph and matrix page |
 | `init_config.py` | Finds specs and apps and writes the config |
 | `snippets.py` | The paste-ready blocks |
-| `banner.py` | The pixel spellbook, drawn from one grid |
+| `banner.py` | The open spellbook and title, drawn from one grid in red and yellow |
+| `welcome.py` | The boxed welcome screen shown with no arguments |
 | `cli.py` | The command line |
 
 Tests use an invented bookshop API with deliberate mistakes in its apps, one of each kind.

@@ -98,3 +98,11 @@ def test_help_explains_the_config_file(capsys):
     assert "surfaces:" in text
     assert "api-grimoire init" in text
     assert "exit codes" in text
+
+
+def test_no_arguments_shows_the_welcome_screen(capsys):
+    assert main([]) == 0
+
+    output = capsys.readouterr().out
+    assert "Get started" in output
+    assert "api-grimoire init" in output

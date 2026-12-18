@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "api-grimoire"
-version = "0.2.1"
+version = "0.2.2"
 description = "Checks that apps only call the API routes, bodies and parameters their own OpenAPI surface allows, and shows what a spec change would break."
 readme = "README.md"
 requires-python = ">=3.9"

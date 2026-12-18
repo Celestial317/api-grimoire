@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- README: a new section on how to read the examples, with You type and You see labels, a key for placeholders such as `<operationId>`, and tables that explain the output of `check` and `impact`.
+
 ## 0.2.1
 
 - Running `api-grimoire` with no arguments shows a welcome screen: a boxed layout with a red and yellow open spellbook, the title, and the first commands to try. Colour is used when the terminal supports it, and `NO_COLOR=1` turns it off.

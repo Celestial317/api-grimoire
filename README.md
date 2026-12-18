@@ -15,6 +15,7 @@ It is a small, fast, plain-text tool. No server to run, no account, no network c
 
 - [Why it exists](#-why-it-exists)
 - [Install](#-install)
+- [How to read the examples](#-how-to-read-the-examples)
 - [Quick start](#-quick-start)
 - [Core ideas](#-core-ideas)
 - [Commands](#-commands)
@@ -82,15 +83,57 @@ If your shell says the command is not found, `pip` put it in a Scripts folder th
 
 ---
 
+## 🔍 How to read the examples
+
+Every example is split in two, so you always know what is yours to type and what the tool answers.
+
+| Label | Meaning |
+|---|---|
+| **You type** | A command for your terminal. Copy it. |
+| **You see** | What the tool prints back. Do not copy it. |
+
+Inside a command, some words are fixed and some are yours:
+
+| Written like this | What it means |
+|---|---|
+| `api-grimoire check` | Plain text is typed exactly as shown. |
+| `<operationId>` | A placeholder. Replace it, brackets included, with your own value. |
+| `[--html FILE]` | Square brackets mean optional. Leave them out, or type the part inside without the brackets. |
+| `text\|json` | Pick one of the choices. |
+| `FILE`, `REF`, `PATH` | Capital letters mean a value you choose: a file name, a git branch or tag, a folder. |
+
+A worked example. In the README you will see:
+
+```
+api-grimoire impact <operationId>
+```
+
+You replace `<operationId>` with the id of a route from your own spec, for example `listBooks`:
+
+```
+api-grimoire impact listBooks
+│            │      └── your value: the operationId of a route in your spec
+│            └── the command to run
+└── the program
+```
+
+So `listBooks` is only an example of a value. It is not a keyword of the tool.
+
+---
+
 ## 🚀 Quick start
 
 Three commands, from the folder that holds your specs and your apps.
 
 **1. Create the config.** `init` looks for OpenAPI files and app folders, matches them by name, asks about the ones it cannot match, and writes `grimoire.yaml`.
 
+You type:
+
 ```
 api-grimoire init
 ```
+
+You see:
 
 ```
 This is what I found:
@@ -102,11 +145,17 @@ This is what I found:
 Write grimoire.yaml? [Y/n]
 ```
 
-**2. Check.**
+Press Enter to accept, or type n to stop.
+
+**2. Check.** Reads your app code and compares every call with the specs.
+
+You type:
 
 ```
 api-grimoire check
 ```
+
+You see:
 
 ```
 Problems (3)
@@ -121,13 +170,25 @@ Not called by any app (2)
 Problems: 3. Could not check: 0. Not called by any app: 2.
 ```
 
-**3. Look at the picture.**
+How to read a problem line:
+
+| Part | Example | Meaning |
+|---|---|---|
+| Place | `web/src/orders.ts:17` | The file and the line number of the call. |
+| Kind | `wrong_surface` | What kind of problem it is. All kinds are listed in [What it reports](#-what-it-reports). |
+| Message | `POST /api/v1/books is not in the 'storefront' spec, ...` | What is wrong and what to do. |
+
+The last line is the summary. The exit code is 0 when there are no problems and 1 when there are.
+
+**3. Look at the picture.** The same check, plus a page you can open in a browser.
+
+You type:
 
 ```
 api-grimoire check --html report.html
 ```
 
-Open `report.html` in a browser. Details are in [The HTML report](#-the-html-report).
+`report.html` is a file name you choose. Open it in a browser. Details are in [The HTML report](#-the-html-report).
 
 ---
 
@@ -162,7 +223,7 @@ The rule it enforces is simple: **an app may only call operations from the surfa
 
 ## 🔧 Commands
 
-Run `api-grimoire --help` for the short version of everything below. Every command has its own help too, for example `api-grimoire init --help`.
+Run `api-grimoire --help` for the short version of everything below. Every command has its own help too, for example `api-grimoire init --help`. Placeholders such as `<operationId>` and `FILE` are explained in [How to read the examples](#-how-to-read-the-examples).
 
 ### `init` 🧭
 
@@ -221,8 +282,12 @@ api-grimoire check [--config FILE] [--strict] [--html FILE] [--format text|json|
 Compares the specs now with the specs at a git ref and names every call the change would break. See [What breaks if the spec changes](#-what-breaks-if-the-spec-changes).
 
 ```
-api-grimoire diff --against main [--config FILE] [--format text|json] [--strict]
+api-grimoire diff --against <ref> [--config FILE] [--format text|json] [--strict]
 ```
+
+| Part | What it is |
+|---|---|
+| `<ref>` | A git branch, tag or commit to compare with, for example `main`. |
 
 ### `lint` 🧹
 
@@ -244,22 +309,40 @@ Starts a small server on standard input and output, so an AI agent can call `che
 
 Shows every file and line that calls one operation. Use it before you change or remove a route.
 
+Two ways to name the operation:
+
+```
+api-grimoire impact <operationId>
+api-grimoire impact <METHOD> <path>
+```
+
+| Placeholder | What you put there | Example |
+|---|---|---|
+| `<operationId>` | The `operationId` of the route in your spec. | `listBooks` |
+| `<METHOD> <path>` | The HTTP method and the route, separated by a space. No quotes needed. | `GET /books` |
+
+Examples with real values:
+
 ```
 api-grimoire impact listBooks
 api-grimoire impact GET /books
 ```
 
-You can give an operation id or a method and a path. No quotes needed. See [Impact check](#-impact-check).
+Here `listBooks` and `/books` come from the example spec. Use names from your own spec. See [Impact check](#-impact-check).
 
 ### `snippet` 🧩
 
 Prints a paste-ready block for your project setup.
 
 ```
-api-grimoire snippet pre-commit
-api-grimoire snippet git-hook
-api-grimoire snippet ai-rule
+api-grimoire snippet <name>
 ```
+
+| `<name>` | What it prints |
+|---|---|
+| `pre-commit` | A block for `.pre-commit-config.yaml`. |
+| `git-hook` | A plain git hook script. |
+| `ai-rule` | Rules for your AI assistant, for `CLAUDE.md` or `AGENTS.md`. |
 
 See [Run it automatically](#-run-it-automatically).
 
@@ -404,11 +487,21 @@ This covers rules about **who may call what**. It does not know your domain rule
 
 ## 💥 Impact check
 
-Before you rename, change or delete an API route, ask who uses it:
+Before you rename, change or delete an API route, ask who uses it.
+
+You type:
+
+```
+api-grimoire impact <operationId>
+```
+
+For example, with the operation id listBooks from the example spec:
 
 ```
 api-grimoire impact listBooks
 ```
+
+You see:
 
 ```
 [storefront] GET /books (listBooks)
@@ -417,6 +510,15 @@ api-grimoire impact listBooks
     storefront_app/src/catalog.ts:4
     storefront_app/src/catalog.ts:12
 ```
+
+How to read it:
+
+| Part | Example | Meaning |
+|---|---|---|
+| Header | `[storefront] GET /books (listBooks)` | The surface, the method and path, and the operation id. |
+| Count | `Called from 2 places in 1 app(s)` | How many calls were found, and in how many apps. |
+| App | `storefront_app` | The app folder that makes the calls. |
+| Calls | `storefront_app/src/catalog.ts:4` | The file and line of each call. |
 
 - The same operation id can exist in more than one surface. You get one block per surface.
 - An operation with no callers says so: changing it breaks nothing the tool can see.
@@ -427,13 +529,23 @@ api-grimoire impact listBooks
 
 ## 🔀 What breaks if the spec changes
 
-Run this before a spec change is merged:
+Run this before a spec change is merged.
+
+You type:
+
+```
+api-grimoire diff --against <ref>
+```
+
+For example, to compare with the branch main:
 
 ```
 api-grimoire diff --against main
 ```
 
-It reads the specs as they were at the git ref `main`, compares them with the specs now, and lists every difference that can break a caller, with the exact files and lines that would be hit:
+It reads the specs as they were at the git ref you give (main here), compares them with the specs now, and lists every difference that can break a caller, with the exact files and lines that would be hit.
+
+You see:
 
 ```
 Breaking changes (2)
@@ -474,10 +586,14 @@ It needs the project to be in a git repository, and the old specs to be in the s
 
 **Baselines** let you adopt the tool on a codebase that already has problems. Record today's findings once, then fail only on new ones. A finding is identified by its kind, file and message, not its line number, so moving code does not make an old finding look new.
 
+You type, first to record and then on every later run:
+
 ```
 api-grimoire check --update-baseline grimoire-baseline.json
 api-grimoire check --baseline grimoire-baseline.json
 ```
+
+`grimoire-baseline.json` is a file name you choose. Use the same name in both commands.
 
 ---
 
@@ -513,7 +629,9 @@ repos:
         types_or: [ts, tsx, javascript, jsx, dart, kotlin, swift, python, yaml]
 ```
 
-No framework? Print a plain git hook and save it as `.git/hooks/pre-commit`:
+No framework? Print a plain git hook and save it as `.git/hooks/pre-commit`.
+
+You type:
 
 ```
 api-grimoire snippet git-hook
@@ -523,11 +641,15 @@ Either way a wrong call is stopped before it is committed.
 
 ### AI coding tools
 
-This is where the check pays for itself. Tell your AI assistant to run it, and to look at the impact of a change before making one. One command adds the rule to your instruction file:
+This is where the check pays for itself. Tell your AI assistant to run it, and to look at the impact of a change before making one. One command adds the rule to your instruction file.
+
+You type:
 
 ```
 api-grimoire snippet ai-rule >> CLAUDE.md
 ```
+
+`>>` adds the text to the end of `CLAUDE.md`. Use another file name if your tool reads a different file.
 
 The same block works for `AGENTS.md`, `.cursor/rules` and `.github/copilot-instructions.md`. It says:
 

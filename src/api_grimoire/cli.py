@@ -169,29 +169,40 @@ def ask(prompt: str) -> str:
         return ""
 
 
+def run_snippet(args) -> int:
+    print(SNIPPETS[args.name], end="")
+    return 0
+
+
+def run_init_command(args) -> int:
+    root = os.path.abspath(args.path)
+    output = args.output or os.path.join(root, DEFAULT_CONFIG_NAME)
+    return run_init(root, output, args.yes, args.force, ask, print)
+
+
+def run_history(args) -> int:
+    print(format_history(args.file))
+    return 0
+
+
+def run_mcp(args) -> int:
+    from .mcp_server import serve
+
+    serve()
+    return 0
+
+
+# Commands that do not need the config file.
+STANDALONE_COMMANDS = {"snippet": run_snippet, "init": run_init_command, "history": run_history, "mcp": run_mcp}
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     if (sys.argv[1:] if argv is None else argv) == []:
         return show_welcome()
     args = build_parser().parse_args(argv)
 
-    if args.command == "snippet":
-        print(SNIPPETS[args.name], end="")
-        return 0
-
-    if args.command == "init":
-        root = os.path.abspath(args.path)
-        output = args.output or os.path.join(root, DEFAULT_CONFIG_NAME)
-        return run_init(root, output, args.yes, args.force, ask, print)
-
-    if args.command == "history":
-        print(format_history(args.file))
-        return 0
-
-    if args.command == "mcp":
-        from .mcp_server import serve
-
-        serve()
-        return 0
+    if args.command in STANDALONE_COMMANDS:
+        return STANDALONE_COMMANDS[args.command](args)
 
     try:
         config = load_config(args.config)
@@ -199,35 +210,41 @@ def main(argv: Optional[List[str]] = None) -> int:
             return run_diff(config, args)
         if args.command == "lint":
             return run_lint(config, args)
-
-        options = RunOptions(
-            changed_since=getattr(args, "changed", None),
-            jobs=getattr(args, "jobs", None),
-            cache=True if getattr(args, "cache", False) else None,
-            responses=True if getattr(args, "responses", False) else None,
-        )
-        operations_by_surface, result = run(config, options)
+        operations_by_surface, result = run(config, run_options(args))
         baseline = read_baseline(args.baseline) if getattr(args, "baseline", None) else None
     except ConfigError as error:
         print(f"Error: {error}", file=sys.stderr)
         return 2
 
     if args.command == "impact":
-        query = " ".join(args.query)
-        matches = find_operations(operations_by_surface, query)
-        if args.format == "json":
-            print(impact_to_json(query, matches, result))
-        else:
-            print(format_impact(query, matches, result))
-        return 0
+        return run_impact(args, operations_by_surface, result)
+    return run_check(args, config, operations_by_surface, result, baseline)
 
+
+def run_options(args) -> RunOptions:
+    return RunOptions(
+        changed_since=getattr(args, "changed", None),
+        jobs=getattr(args, "jobs", None),
+        cache=True if getattr(args, "cache", False) else None,
+        responses=True if getattr(args, "responses", False) else None,
+    )
+
+
+def run_impact(args, operations_by_surface, result) -> int:
+    query = " ".join(args.query)
+    matches = find_operations(operations_by_surface, query)
+    show = impact_to_json if args.format == "json" else format_impact
+    print(show(query, matches, result))
+    return 0
+
+
+def run_check(args, config, operations_by_surface, result, baseline) -> int:
     if args.update_baseline:
         count = write_baseline(args.update_baseline, result)
         print(f"Baseline written to {args.update_baseline} with {count} finding(s).")
         return 0
 
     hidden = apply_baseline(result, baseline) if baseline is not None else 0
-
     if args.history:
         append_run(args.history, result)
 
@@ -248,7 +265,6 @@ def main(argv: Optional[List[str]] = None) -> int:
             f"{stats.wrappers_found} request helper(s) detected, {stats.seconds}s.",
             file=sys.stderr,
         )
-
     if args.html:
         with open(args.html, "w", encoding="utf-8") as page:
             page.write(build_html(config, operations_by_surface, result))

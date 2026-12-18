@@ -50,12 +50,19 @@ class Config:
     responses: bool = False
 
 
+def first_line(error: Exception) -> str:
+    return (str(error).strip().splitlines() or [type(error).__name__])[0]
+
+
 def load_config(config_path: str) -> Config:
     if not os.path.isfile(config_path):
         raise ConfigError(f"Config file not found: {config_path}. Run api-grimoire init to create one.")
 
-    with open(config_path, encoding="utf-8") as config_file:
-        raw = yaml.load(config_file, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    try:
+        with open(config_path, encoding="utf-8") as config_file:
+            raw = yaml.load(config_file, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+    except (yaml.YAMLError, UnicodeDecodeError) as error:
+        raise ConfigError(f"{config_path} is not valid YAML: {first_line(error)}") from error
 
     if isinstance(raw, dict) and raw.get("surfaces") is None and "surfaces" in raw:
         raise ConfigError("The 'surfaces' section is empty. Add at least one surface with a spec and an apps list.")

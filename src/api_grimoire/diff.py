@@ -11,7 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from .checker import check
 from .config import Config, ConfigError
@@ -53,6 +53,9 @@ def diff_operations(old: OperationsBySurface, new: OperationsBySurface, calls: L
     return changes
 
 
+Add = Callable[..., None]
+
+
 def compare_operation(old: Operation, new: Operation, callers: List[Call]) -> List[SpecChange]:
     found: List[SpecChange] = []
 
@@ -61,47 +64,61 @@ def compare_operation(old: Operation, new: Operation, callers: List[Call]) -> Li
 
     if old.operation_id != new.operation_id and old.operation_id:
         add("renamed_operation_id", f"operationId {old.operation_id} became {new.operation_id}", True)
-
     if new.deprecated and not old.deprecated:
         add("deprecated", "the operation is now deprecated", False)
 
+    compare_parameters(old, new, callers, add)
+    compare_body(old, new, callers, add)
+    compare_response(old, new, callers, add)
+    return found
+
+
+def compare_parameters(old: Operation, new: Operation, callers: List[Call], add: Add) -> None:
     old_params = {(p.location, p.name): p for p in old.parameters}
     new_params = {(p.location, p.name): p for p in new.parameters}
+
     for key, parameter in new_params.items():
         before = old_params.get(key)
+        where = f"{parameter.location} parameter '{parameter.name}'"
         if before is None and parameter.required:
-            add("new_required_parameter", f"new required {parameter.location} parameter '{parameter.name}'", True)
+            add("new_required_parameter", f"new required {where}", True)
         elif before is not None and not before.required and parameter.required:
-            add("parameter_now_required", f"{parameter.location} parameter '{parameter.name}' is now required", True)
+            add("parameter_now_required", f"{where} is now required", True)
         elif before is not None and (before.type, before.format) != (parameter.type, parameter.format):
-            add("parameter_type_changed", f"{parameter.location} parameter '{parameter.name}' changed type", True)
+            add("parameter_type_changed", f"{where} changed type", True)
+
     for key, parameter in old_params.items():
         if key not in new_params and parameter.location == "query":
             sending = [c for c in callers if c.query_keys and parameter.name in c.query_keys]
             if sending:
                 add("parameter_removed", f"query parameter '{parameter.name}' was removed", True, sending)
 
-    old_body = {item.name: item for item in old.body.fields} if old.body else {}
-    new_body = {item.name: item for item in new.body.fields} if new.body else {}
-    if new.body is not None:
-        for name, item in new_body.items():
-            if item.required and (name not in old_body or not old_body[name].required):
-                lacking = [c for c in callers if c.body_keys is not None and not c.body_open and name not in c.body_keys]
-                unknown = [c for c in callers if c.body_keys is None]
-                add("body_field_now_required", f"body field '{name}' is now required", True, lacking + unknown)
-    for name in old_body:
-        if name not in new_body and old.body is not None and new.body is not None and not new.body.open:
+
+def compare_body(old: Operation, new: Operation, callers: List[Call], add: Add) -> None:
+    if old.body is None or new.body is None:
+        return
+    old_fields = {item.name: item for item in old.body.fields}
+    new_fields = {item.name: item for item in new.body.fields}
+
+    for name, item in new_fields.items():
+        if item.required and (name not in old_fields or not old_fields[name].required):
+            lacking = [c for c in callers if c.body_keys is not None and not c.body_open and name not in c.body_keys]
+            unknown = [c for c in callers if c.body_keys is None]
+            add("body_field_now_required", f"body field '{name}' is now required", True, lacking + unknown)
+
+    if not new.body.open:
+        for name in (name for name in old_fields if name not in new_fields):
             sending = [c for c in callers if c.body_keys is not None and name in c.body_keys]
             add("body_field_removed", f"body field '{name}' was removed", True, sending)
 
-    if old.response is not None and new.response is not None:
-        old_fields = {item.name for item in old.response.fields}
-        new_fields = {item.name for item in new.response.fields}
-        for name in sorted(old_fields - new_fields):
-            reading = [c for c in callers if name in c.response_reads]
-            add("response_field_removed", f"response field '{name}' was removed", True, reading)
 
-    return found
+def compare_response(old: Operation, new: Operation, callers: List[Call], add: Add) -> None:
+    if old.response is None or new.response is None:
+        return
+    removed = {item.name for item in old.response.fields} - {item.name for item in new.response.fields}
+    for name in sorted(removed):
+        reading = [c for c in callers if name in c.response_reads]
+        add("response_field_removed", f"response field '{name}' was removed", True, reading)
 
 
 def load_specs_at(config: Config, ref: str) -> OperationsBySurface:

@@ -12,12 +12,11 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from .call_finder import (
     WrapperRule,
     find_calls_in_text,
-    find_wrapper_calls,
     find_wrapper_definitions,
     list_source_files,
     read_source,

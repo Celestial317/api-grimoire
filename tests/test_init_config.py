@@ -1,4 +1,5 @@
 import os
+import pathlib
 
 import yaml
 
@@ -139,7 +140,7 @@ def test_run_init_does_not_overwrite_without_force(tmp_path):
     code = run_init(root, output, assume_yes=True, force=False, ask=no_questions, say=print)
 
     assert code == 2
-    assert open(output).read() == "keep me"
+    assert pathlib.Path(output).read_text() == "keep me"
 
 
 def test_run_init_stops_when_the_user_says_no(tmp_path):

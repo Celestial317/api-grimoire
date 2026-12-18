@@ -8,6 +8,9 @@ import re
 from typing import Dict, List, Optional, Tuple
 
 PARAMETER_MARK = "\x00"
+# A function result that starts a URL, like ${job(id)}/events. Unlike a base URL it is part of the path, so the path is unknown.
+CALL_MARK = "\x02"
+BASE_URL_NAME = re.compile(r"base|host|origin|root|server|url|endpoint|domain", re.I)
 MAX_SCAN = 6000
 
 C_STYLE_TOKENS = re.compile(
@@ -36,11 +39,7 @@ def mask_comments(text: str, extension: str) -> str:
 
     def blank(match: "re.Match[str]") -> str:
         token = match.group(0)
-        if extension == ".py":
-            is_comment = token.startswith("#")
-        else:
-            is_comment = token.startswith(("//", "/*"))
-        if not is_comment:
+        if not token.startswith("#" if extension == ".py" else ("//", "/*")):
             return token
         return re.sub(r"[^\n]", " ", token)
 
@@ -250,7 +249,10 @@ def evaluate_string(expression: str, constants: Dict[str, str]) -> Optional[str]
             continue
         return None
 
-    return "".join(pieces) if pieces else None
+    if not pieces:
+        return None
+    joined = "".join(pieces)
+    return joined[:1] + joined[1:].replace(CALL_MARK, PARAMETER_MARK)
 
 
 def decode_string(prefix: str, quote: str, body: str, constants: Dict[str, str]) -> str:
@@ -265,6 +267,8 @@ def decode_string(prefix: str, quote: str, body: str, constants: Dict[str, str])
             tail = re.split(r"[.]", inner)[-1]
             if tail in constants and "." in inner and inner.split(".")[0] in ("this", "self", "Config", "config"):
                 return constants[tail]
+        if "(" in inner and not BASE_URL_NAME.search(inner.split("(")[0]):
+            return CALL_MARK
         return PARAMETER_MARK
 
     if is_python_format:

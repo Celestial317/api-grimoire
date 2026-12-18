@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.3
+
+- Fix: a broken `grimoire.yaml` or a broken spec file now gives a clear error and exit code 2 instead of a traceback.
+- Fix: a call like `api.listJobs()` was skipped when the same file also defined its own function named `listJobs`. It now counts when the receiver looks like an API client.
+- Fix: a path that starts with a function result, like `${job(id)}/events`, was read as `/events` and reported as an unknown route. It is now left unchecked. A base URL function such as `${getBaseUrl()}/books` is still checked.
+- New: request objects with a `path` key, like `t.request({ method: 'POST', path: '/books' })`, are found.
+- Package metadata: classifiers, keywords, Python 3.9 to 3.13, and a `dev` extra for contributors.
+- Cleaner code: call finding is split into one small method per kind of call, `diff` and the command line into small functions. Behaviour is unchanged.
+- Added CONTRIBUTING.md and a lint setup (`ruff`).
+
+- Fix: a broken `grimoire.yaml` or a broken spec file now gives a clear error and exit code 2 instead of a traceback.
+- Package metadata: classifiers, keywords, Python 3.9 to 3.13, and a `dev` extra for contributors.
+- Cleaner code: call finding is split into one small method per kind of call, `diff` and the command line into small functions. Behaviour is unchanged.
+- Added CONTRIBUTING.md and a lint setup (`ruff`).
+
 ## 0.2.2
 
 - README: a new section on how to read the examples, with You type and You see labels, a key for placeholders such as `<operationId>`, and tables that explain the output of `check` and `impact`.

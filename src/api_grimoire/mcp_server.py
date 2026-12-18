@@ -6,7 +6,7 @@ and has no dependencies. Start it with: api-grimoire mcp
 
 import json
 import sys
-from typing import Callable, Dict, List, Optional
+from typing import Callable, List, Optional
 
 from . import __version__
 from .config import DEFAULT_CONFIG_NAME, ConfigError, load_config

@@ -5,7 +5,7 @@ from urllib.parse import urlparse
 
 import yaml
 
-from .config import ConfigError
+from .config import ConfigError, first_line
 from .models import BodyShape, Field, Operation, Parameter
 
 YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
@@ -23,11 +23,11 @@ class SpecLoader:
     def load_file(self, path: str) -> object:
         path = os.path.abspath(path)
         if path not in self.documents:
-            with open(path, encoding="utf-8") as spec_file:
-                if path.endswith(".json"):
-                    self.documents[path] = json.load(spec_file)
-                else:
-                    self.documents[path] = yaml.load(spec_file, Loader=YAML_LOADER)
+            try:
+                with open(path, encoding="utf-8") as spec_file:
+                    self.documents[path] = json.load(spec_file) if path.endswith(".json") else yaml.load(spec_file, Loader=YAML_LOADER)
+            except (ValueError, yaml.YAMLError, OSError) as error:
+                raise ConfigError(f"{path} could not be read as an OpenAPI file: {first_line(error)}") from error
         return self.documents[path]
 
     def resolve(self, node: object, file_path: str, depth: int = 0) -> Tuple[object, str]:

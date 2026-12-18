@@ -208,3 +208,38 @@ def test_response_reads_are_off_unless_asked_for():
 
 def test_a_method_that_is_named_fetch_is_a_definition_not_a_call():
     assert find("class Q {\n  private fetch(e: Entry): Promise<void> {\n    return x\n  }\n}") == []
+
+
+def test_api_call_counts_even_when_the_file_defines_a_function_of_the_same_name():
+    text = "export function listBooks() { return api.listBooks({ limit: 1 }) }"
+
+    assert [call.operation_id for call in find(text)] == ["listBooks"]
+
+
+def test_same_name_on_an_unrelated_object_is_still_ignored():
+    text = "function listBooks() {}\nreader.listBooks()"
+
+    assert find(text) == []
+
+
+def test_request_object_with_a_path_key_is_a_call():
+    call = only("t.request({ method: 'POST', path: '/books' })")
+
+    assert (call.method, call.path) == ("POST", "/books")
+
+
+def test_request_object_without_a_method_is_a_get():
+    assert only("t.request({ path: '/books' })").method == "GET"
+
+
+def test_path_that_starts_with_a_function_result_is_not_guessed():
+    assert find("t.request({ path: `${job(id)}/events` })") == []
+    assert find("api.get(`${job(id)}/events`)") == []
+
+
+def test_path_that_starts_with_a_base_url_function_is_still_checked():
+    assert only("api.get(`${getBaseUrl()}/books`)").path == "/books"
+
+
+def test_function_result_inside_a_path_is_a_parameter():
+    assert only("api.get(`/books/${encode(id)}`)").path == "/books/{param}"

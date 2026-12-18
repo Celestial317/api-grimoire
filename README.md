@@ -757,9 +757,12 @@ It does a lot with text, and a few things need a real language parser or a runni
 git clone https://github.com/Celestial317/api-grimoire
 cd api-grimoire
 python -m venv .venv
-.venv/Scripts/pip install -e . pytest
+.venv/Scripts/pip install -e ".[dev]"
 .venv/Scripts/python -m pytest
+.venv/Scripts/ruff check src tests
 ```
+
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) has the ground rules.
 
 The code is small on purpose. One job per file:
 

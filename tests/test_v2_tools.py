@@ -1,6 +1,5 @@
-import io
 import json
-import os
+import pathlib
 import subprocess
 
 from api_grimoire.baseline import apply_baseline, read_baseline, write_baseline
@@ -266,7 +265,7 @@ def test_cli_writes_the_result_to_a_file(make_project, tmp_path):
 
     main(["check", "--config", path, "--format", "sarif", "--output", target])
 
-    assert json.load(open(target, encoding="utf-8"))["version"] == "2.1.0"
+    assert json.loads(pathlib.Path(target).read_text(encoding="utf-8"))["version"] == "2.1.0"
 
 
 def test_cli_impact_can_answer_in_json(make_project, capsys):

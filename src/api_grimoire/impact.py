@@ -15,9 +15,7 @@ def find_operations(operations_by_surface: Dict[str, List[Operation]], query: st
     matches = []
     for operations in operations_by_surface.values():
         for operation in operations:
-            if operation.operation_id == query:
-                matches.append(operation)
-            elif method == operation.method and path == operation.path:
+            if operation.operation_id == query or method == operation.method and path == operation.path:
                 matches.append(operation)
     return matches
 

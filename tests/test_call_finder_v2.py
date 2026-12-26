@@ -1,4 +1,4 @@
-from api_grimoire.call_finder import WrapperRule, find_calls_in_text, find_wrapper_definitions
+from api_grimoire.call_finder import WrapperRule, find_calls_in_text, find_function_rules
 
 IDS = {"listBooks"}
 
@@ -147,7 +147,7 @@ def test_a_wrapper_with_a_dynamic_path_is_reported_as_unchecked():
 
 
 def test_a_request_helper_is_detected_from_its_definition():
-    rules = find_wrapper_definitions(
+    rules = find_function_rules(
         "const BASE = '/api'\nexport function apiPost(path, body) {\n  return fetch(BASE + path, { method: 'POST', body })\n}\n",
         ".ts",
     )
@@ -156,7 +156,9 @@ def test_a_request_helper_is_detected_from_its_definition():
 
 
 def test_an_endpoint_function_that_only_adds_an_id_is_not_a_helper():
-    assert find_wrapper_definitions("function getBook(id) {\n  return axios.get(`/books/${id}`)\n}\n", ".ts") == []
+    rules = find_function_rules("function getBook(id) {\n  return axios.get(`/books/${id}`)\n}\n", ".ts")
+
+    assert [rule.is_helper for rule in rules] == [False]
 
 
 def test_the_body_of_a_helper_that_adds_to_a_base_path_is_not_reported():
@@ -232,9 +234,9 @@ def test_request_object_without_a_method_is_a_get():
     assert only("t.request({ path: '/books' })").method == "GET"
 
 
-def test_path_that_starts_with_a_function_result_is_not_guessed():
-    assert find("t.request({ path: `${job(id)}/events` })") == []
-    assert find("api.get(`${job(id)}/events`)") == []
+def test_path_that_starts_with_an_unknown_function_is_reported_as_unchecked():
+    assert only("t.request({ path: `${job(id)}/events` })").path is None
+    assert only("api.get(`${job(id)}/events`)").path is None
 
 
 def test_path_that_starts_with_a_base_url_function_is_still_checked():

@@ -63,7 +63,7 @@ def format_history(path: str, minimum_runs: int = 2) -> str:
     lines = [f"{len(runs)} runs recorded. Problems now: {runs[-1]['problems']}, before: {runs[0]['problems']}."]
     if quiet:
         lines.append("")
-        lines.append(f"Probably dead ({len(quiet)}):")
+        lines.append(f"No caller found for several runs ({len(quiet)}), check before you remove one:")
         lines.extend(f"  {key}  {reason}" for key, reason in sorted(quiet.items()))
     else:
         lines.append("No operation has gone unused for several runs.")

@@ -25,7 +25,7 @@ It reads your OpenAPI files and scans your app source for API calls, then compar
 | `rule_violation` | The call breaks one of your own rules (methods, tags, paths) |
 | `deprecated_call` | The call uses a deprecated operation |
 | `dynamic_url` | The URL is built at runtime, so it cannot be checked |
-| `unused_operation` | An operation that no app calls |
+| `unused_operation` | No caller of the operation was found, which is not proof that it is unused |
 
 It also answers `impact` (who calls this operation), `diff` (which calls would a spec change break), and `lint` (are the specs consistent with each other).
 
@@ -52,9 +52,9 @@ What it adds is a complete, repeatable, free answer that does not depend on memo
 Be clear about these before relying on it:
 
 - It reads text, so it cannot know the type of a variable. A call through an oddly named client needs `clients:`, an oddly shaped request helper needs `wrappers:`.
-- A request body is only checked when the code writes it as an object in the call.
+- A request body is checked when the code writes it as an object in the call, or in a variable that is not changed afterwards.
 - Response checks are heuristic and off by default.
 - It does not check status codes, authorisation, or domain rules such as how long a refund is allowed. It enforces who may call what, not what the server does with it.
-- Regex-level reading can occasionally flag a string that only looks like an API call. `// grimoire-ignore` and a baseline exist for that.
+- Reading code as text can occasionally flag a string that only looks like an API call. `// grimoire-ignore` and a baseline exist for that.
 
 Other tools in the JavaScript world compare code calls to a single spec. api-grimoire is not the first idea of that kind; its angle is surfaces, language independence, a Python install, spec-change impact, and use by AI agents.

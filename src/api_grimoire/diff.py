@@ -31,8 +31,10 @@ class SpecChange:
     callers: List[Call] = field(default_factory=list)
 
 
-def diff_operations(old: OperationsBySurface, new: OperationsBySurface, calls: List[Call]) -> List[SpecChange]:
-    old_usage = check(old, calls, partial=True).used_by
+def diff_operations(
+    old: OperationsBySurface, new: OperationsBySurface, calls: List[Call], uses=None, internal=None
+) -> List[SpecChange]:
+    old_usage = check(old, calls, partial=True, uses=uses, internal=internal).used_by
     changes: List[SpecChange] = []
 
     for surface in sorted(set(old) | set(new)):

@@ -24,7 +24,7 @@ Check for `grimoire.yaml` in the repo root.
    - `unknown_field`, `missing_field`, `readonly_field`: fix the request body to match the spec.
    - `unknown_query_param`, `missing_query_param`, `param_type_mismatch`: fix the query or the path value.
    - `rule_violation`: the call breaks a rule in the config. Remove the call.
-3. Warnings (`dynamic_url`, `deprecated_call`, `unused_operation`) do not fail the run. `dynamic_url` means the call could not be checked: verify it by hand against the spec.
+3. Warnings (`dynamic_url`, `deprecated_call`, `unused_operation`) do not fail the run. `dynamic_url` means the call could not be checked: verify it by hand against the spec. `unused_operation` means no caller was found. It is not proof: never delete a route because of it.
 4. Re-run until it exits with code 0.
 
 ## Before changing an API operation
@@ -37,5 +37,6 @@ Check for `grimoire.yaml` in the repo root.
 - Never invent routes or fields. Use only what the app's spec lists.
 - Do not edit `grimoire.yaml`, add `grimoire-ignore` comments or record a baseline to silence a finding unless the user asks.
 - On Windows Git Bash, paths starting with `/` get rewritten by the shell. Use PowerShell or the operation id.
-- A clean result covers only calls the scanner can see. A call through an unusual client name needs `clients:` in the config, an unusual request helper needs `wrappers:`.
+- A clean result covers only calls the scanner can see. A call through an unusual client name needs `clients:` in the config, an unusual request helper needs `wrappers:`, and the folder of the app's own API client must be listed in `apps`.
+- If the app answers some paths itself, they belong in `internal`. If it may call a second spec, that surface belongs in `uses`. Suggest this to the user, do not add it on your own.
 - If the agent can use MCP tools, `api-grimoire mcp` offers check, impact, diff and lint as tools.

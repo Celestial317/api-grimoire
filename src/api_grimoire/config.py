@@ -4,7 +4,7 @@ from typing import Dict, List, Optional
 
 import yaml
 
-from .call_finder import WrapperRule
+from .functions import WrapperRule
 
 DEFAULT_CONFIG_NAME = "grimoire.yaml"
 DEPRECATED_MODES = ("off", "warn", "error")
@@ -31,6 +31,8 @@ class SurfaceConfig:
     apps: List[str]
     more_specs: List[str] = field(default_factory=list)
     rules: SurfaceRules = field(default_factory=SurfaceRules)
+    uses: List[str] = field(default_factory=list)
+    internal: List[str] = field(default_factory=list)
 
     @property
     def all_specs(self) -> List[str]:
@@ -48,6 +50,15 @@ class Config:
     cache: bool = False
     clients: List[str] = field(default_factory=list)
     responses: bool = False
+
+
+    @property
+    def uses(self) -> Dict[str, List[str]]:
+        return {surface.name: surface.uses for surface in self.surfaces}
+
+    @property
+    def internal(self) -> Dict[str, List[str]]:
+        return {surface.name: surface.internal for surface in self.surfaces}
 
 
 def first_line(error: Exception) -> str:
@@ -73,6 +84,12 @@ def load_config(config_path: str) -> Config:
     surfaces = [
         read_surface(name, entry, config_dir) for name, entry in raw["surfaces"].items()
     ]
+
+    names = [surface.name for surface in surfaces]
+    for surface in surfaces:
+        for used in surface.uses:
+            if used not in names:
+                raise ConfigError(f"Surface '{surface.name}' uses '{used}', which is not a surface in this file.")
 
     ignore = raw.get("ignore", [])
     if not isinstance(ignore, list):
@@ -141,7 +158,9 @@ def read_surface(name: str, entry: object, config_dir: str) -> SurfaceConfig:
     specs = spec if isinstance(spec, list) else [spec]
     if not specs or not all(isinstance(item, str) for item in specs):
         raise ConfigError(f"Surface '{name}' has no 'spec' path.")
-    if not isinstance(apps, list) or not apps:
+    if apps is None and "apps" not in entry:
+        apps = []
+    elif not isinstance(apps, list) or not apps:
         raise ConfigError(f"Surface '{name}' needs an 'apps' list with at least one folder.")
 
     spec_paths = []
@@ -164,7 +183,16 @@ def read_surface(name: str, entry: object, config_dir: str) -> SurfaceConfig:
         apps=app_paths,
         more_specs=spec_paths[1:],
         rules=read_surface_rules(name, entry.get("rules")),
+        uses=read_names(name, entry, "uses", "surface names, like [public]"),
+        internal=read_names(name, entry, "internal", "paths, like [/session]"),
     )
+
+
+def read_names(surface: str, entry: dict, key: str, example: str) -> List[str]:
+    names = entry.get(key) or []
+    if not isinstance(names, list):
+        raise ConfigError(f"Surface '{surface}': '{key}' must be a list of {example}.")
+    return [str(item) for item in names]
 
 
 def read_surface_rules(name: str, raw: object) -> SurfaceRules:

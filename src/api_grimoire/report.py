@@ -3,6 +3,7 @@ from typing import List
 from .models import Call, CheckResult, Finding, Operation
 
 QUIET_KINDS = ("dynamic_url", "unused_operation")
+NOT_PROOF = "This is not proof that a route is unused: an app outside the config, or a call listed as not checked, may use it."
 
 
 def problems_of(result: CheckResult) -> List[Finding]:
@@ -44,8 +45,13 @@ def format_check(result: CheckResult) -> str:
         lines.extend(f"  {finding.file}:{finding.line}  {finding.message}" for finding in unchecked)
         lines.append("")
     if unused:
-        lines.append(f"Not called by any app ({len(unused)})")
+        lines.append(f"No caller found ({len(unused)})")
+        lines.append(f"  {NOT_PROOF}")
         lines.extend(f"  {finding.message}" for finding in unused)
+        lines.append("")
+    if result.notes:
+        lines.append("Notes")
+        lines.extend(f"  {note}" for note in result.notes)
         lines.append("")
 
     lines.append(summary_line(result))
@@ -65,10 +71,14 @@ def summary_line(result: CheckResult) -> str:
     text = (
         f"Problems: {len(problems_of(result))}. "
         f"Could not check: {len(unchecked_of(result))}. "
-        f"Not called by any app: {len(unused_of(result))}."
+        f"No caller found: {len(unused_of(result))}."
     )
     warnings = len(warnings_of(result))
-    return f"{text} Warnings: {warnings}." if warnings else text
+    if warnings:
+        text += f" Warnings: {warnings}."
+    if result.internal_calls:
+        text += f" Internal calls, not checked: {len(result.internal_calls)}."
+    return text
 
 
 def format_impact(query: str, matches: List[Operation], result: CheckResult) -> str:
@@ -83,7 +93,7 @@ def format_impact(query: str, matches: List[Operation], result: CheckResult) -> 
             title += f" ({operation.operation_id})"
 
         if not callers:
-            blocks.append(f"{title}\n  No app calls this, changing or removing it breaks nothing we can see.")
+            blocks.append(f"{title}\n  No caller found. {NOT_PROOF}")
             continue
 
         lines = [title, f"  Called from {len(callers)} places in {len(apps_of(callers))} app(s):"]

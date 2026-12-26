@@ -23,14 +23,14 @@ def test_check_report_lists_each_problem_with_file_and_line(shop_config_path):
 
     assert "Problems (5)" in text
     assert "storefront_app/src/orders.ts:13  unknown_route  PUT /api/v1/orders/{param} is not in any spec" in text
-    assert "Problems: 5. Could not check: 1. Not called by any app: 3." in text
+    assert "Problems: 5. Could not check: 1. No caller found: 3." in text
 
 
 def test_check_report_for_a_clean_run_is_one_line(shop_config_path):
     _, result = shop(shop_config_path)
     result.findings.clear()
 
-    assert format_check(result) == "Problems: 0. Could not check: 0. Not called by any app: 0."
+    assert format_check(result) == "Problems: 0. Could not check: 0. No caller found: 0."
 
 
 def test_impact_report_groups_callers_by_app(shop_config_path):
@@ -48,7 +48,7 @@ def test_impact_report_for_an_unused_operation(shop_config_path):
     operations_by_surface, result = shop(shop_config_path)
     matches = find_operations(operations_by_surface, "getShelf")
 
-    assert "No app calls this" in format_impact("getShelf", matches, result)
+    assert "No caller found." in format_impact("getShelf", matches, result)
 
 
 def test_impact_report_when_nothing_matches(shop_config_path):

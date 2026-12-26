@@ -65,7 +65,7 @@ def run_tool(name: str, arguments: dict) -> str:
     if name == "diff":
         operations, calls, _stats, _partial = collect(config)
         old = load_specs_at(config, str(arguments["against"]))
-        return json.dumps({"changes": changes_to_dict(diff_operations(old, operations, calls))}, indent=2)
+        return json.dumps({"changes": changes_to_dict(diff_operations(old, operations, calls, config.uses, config.internal))}, indent=2)
     if name == "lint":
         operations, _calls, _stats, _partial = collect(config)
         return json.dumps({"issues": lint_specs(operations)}, indent=2)

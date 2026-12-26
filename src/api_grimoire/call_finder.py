@@ -1,17 +1,24 @@
 import os
 import re
-from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import urlparse
 
+from .functions import (
+    URL_NAME_HINT,
+    SourceFile,
+    WrapperRule,
+    link_rules,
+    open_source,
+    read_method,
+    read_option,
+    route_of,
+)
 from .models import Call
 from .source_text import (
     CALL_MARK,
     PARAMETER_MARK,
+    SLOT,
     balanced_literal,
-    evaluate_string,
-    find_constants,
-    mask_comments,
     parse_object,
     scan_arguments,
     unwrap_encoder,
@@ -23,17 +30,17 @@ SKIPPED_FOLDERS = {
     "test", "tests", "__tests__",
 }
 MAX_FILE_BYTES = 1_500_000
-VERBS = ("get", "post", "put", "patch", "delete")
-HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 IGNORE_MARK = "grimoire-ignore"
 
 VERB_CALL = re.compile(r"\.(get|post|put|patch|delete)\s*(?:<[^>()]*>)?\s*\(")
 FETCH_CALL = re.compile(r"(?<![\w$.])fetch\s*\(")
 REQUEST_CALL = re.compile(r"(?:\.|(?<![\w$]))(?:request|ajax)\s*\(|(?<![\w$.])(?:axios|\$http|ky|got)\s*\(")
+SOCKET_CALL = re.compile(r"\bnew\s+(?:WebSocket|EventSource)\s*\(|\.(?:(?:create|open)?[wW]ebSocket|(?:create|open)Socket)\s*\(")
 ANNOTATION_CALL = re.compile(r"@(GET|POST|PUT|PATCH|DELETE)\s*\(\s*(?:value\s*=\s*)?\"([^\"]*)\"")
-ANY_METHOD_CALL = re.compile(r"\.(\w+)\s*\(")
+ANY_METHOD_CALL = re.compile(r"\.(\w+)\s*(?:<[^>()]*>)?\s*\(")
+ANY_CALL = re.compile(r"(?<![\w$])([A-Za-z_$][\w$]*)\s*(?:<[^>()]*>)?\s*\(")
+ROUTE_WORD = re.compile(r"[A-Za-z][\w-]*(?:/|$)")
 
-URL_NAME_HINT = re.compile(r"(url|uri|path|endpoint|route)", re.I)
 BODY_KEYS = ("body", "data", "json")
 QUERY_KEYS = ("params", "query", "queryParameters", "query_params")
 OBJECT_PROPERTY_BUILTINS = {
@@ -41,31 +48,6 @@ OBJECT_PROPERTY_BUILTINS = {
     "finally", "status", "statusText", "headers", "ok", "json", "text", "data", "config", "request",
     "toString", "keys", "values", "entries", "push", "slice", "sort", "join", "concat", "indexOf",
 }
-
-WRAPPER_DEFINITIONS = [
-    re.compile(r"function\s+(\w+)\s*(?:<[^>]*>)?\s*\(([^)]*)\)"),
-    re.compile(r"(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s*)?(?:function\s*)?\(([^)]*)\)\s*(?::[^={]+)?(?:=>|\{)"),
-    re.compile(r"\bdef\s+(\w+)\s*\(([^)]*)\)"),
-    re.compile(r"\bfun\s+(\w+)\s*\(([^)]*)\)"),
-    re.compile(r"\b(?:async\s+)?(\w+)\s*\(([^()]*)\)\s*(?::[^={;]+)?(?:async\s*)?\{"),
-]
-NOT_FUNCTION_NAMES = {"if", "for", "while", "switch", "catch", "function", "return", "else", "when", "with"}
-NETWORK_WORDS = re.compile(r"\b(?:fetch|axios|requests|http|dio|client|session|ky|got|request)\b|\.(?:get|post|put|patch|delete)\s*\(")
-HELPER_HINT = re.compile(
-    r"(?:\bfetch|\baxios|\bky|\bgot|\.(?:get|post|put|patch|delete|request)|requests\.\w+|\bhttp\.\w+)\s*(?:<[^>()]*>)?\s*\(\s*"
-    r"(?:`[^`\n]{0,80}\$\{|\{|[A-Za-z_$][\w$.]*\s*(?:[,)+]|$)|[\"'][^\"'\n]{0,80}[\"']\s*[,+]|f[\"'][^\"'\n]{0,80}\{)"
-)
-WRAPPER_NAME_BLOCKED = set(VERBS) | {"fetch", "request", "ajax", "send"}
-
-
-@dataclass(frozen=True)
-class WrapperRule:
-    """A function of the app that sends a request on behalf of its caller."""
-
-    name: str
-    method: Optional[str] = None
-    path_arg: int = 0
-    method_arg: Optional[int] = None
 
 
 def find_calls(
@@ -78,25 +60,18 @@ def find_calls(
 ) -> List[Call]:
     """Scan one app folder. The scanner module does the same for many folders, in parallel."""
     app_name = to_report_path(app_path, report_root)
-    calls: List[Call] = []
-    wrappers = dict(wrappers or {})
-    texts = []
-
+    texts = {}
     for file_path in list_source_files(app_path, ignore):
         text = read_source(file_path)
-        if text is None:
-            continue
-        shown_path = to_report_path(file_path, report_root)
-        texts.append((shown_path, file_path, text))
-        for rule in find_wrapper_definitions(text, os.path.splitext(file_path)[1]):
-            wrappers.setdefault(rule.name, rule)
-        calls.extend(find_calls_in_text(text, surface, app_name, shown_path, known_operation_ids,
-                                        extension=os.path.splitext(file_path)[1]))
+        if text is not None:
+            texts[file_path] = text
 
-    for shown_path, file_path, text in texts:
-        calls.extend(find_wrapper_calls(text, surface, app_name, shown_path, wrappers,
-                                        extension=os.path.splitext(file_path)[1]))
-
+    rules = {path: find_function_rules(text, os.path.splitext(path)[1]) for path, text in texts.items()}
+    shared, own = link_rules(rules, wrappers or {})
+    calls: List[Call] = []
+    for path, text in texts.items():
+        calls.extend(find_calls_in_text(text, surface, app_name, to_report_path(path, report_root), known_operation_ids,
+                                        {**shared, **own.get(path, {})}, os.path.splitext(path)[1]))
     return sorted(calls, key=lambda call: (call.file, call.line))
 
 
@@ -151,17 +126,22 @@ def to_report_path(path: str, report_root: str) -> str:
 
 
 class FileScan:
-    """Looks for calls in one file. Every pass shares the masked text and the calls found so far."""
+    """Looks for calls in one file. Every pass shares the source and the calls found so far.
 
-    def __init__(self, text: str, surface: str, app: str, file: str, extension: str, read_responses: bool = False):
-        self.masked = mask_comments(text, extension)
-        self.constants = find_constants(self.masked)
+    rules says what the app's own functions request, see link_rules.
+    """
+
+    def __init__(self, text: str, surface: str, app: str, file: str, extension: str,
+                 rules: Optional[Dict[str, WrapperRule]] = None, read_responses: bool = False):
+        self.source = open_source(text, extension)
+        self.masked = self.source.masked
+        self.rules = rules or {}
         self.ignored_lines = lines_with_ignore_mark(text)
         self.owner = {"surface": surface, "app": app, "file": file}
         self.read_responses = read_responses
+        self.definitions = {function.header for function in self.source.functions}
         self.seen: Set[int] = set()
         self.calls: List[Call] = []
-        self._helper_spans: Optional[List[Tuple[int, int]]] = None
         self._local_names: Optional[Set[str]] = None
 
     def add(self, position: int, read_response: bool = False, **details) -> None:
@@ -175,6 +155,10 @@ class FileScan:
             reads = reads_after_call(self.masked, position, details.get("operation_id") is not None)
             if reads:
                 details["response_reads"] = reads
+        path = details.get("path")
+        function = self.source.function_at(position) if path is None or "{param}" in path else None
+        if function and (path or self.is_in_helper(position)):
+            details["inside"] = function.name
         self.calls.append(Call(line=line, **self.owner, **details))
 
     def arguments(self, match) -> list:
@@ -182,19 +166,21 @@ class FileScan:
 
     def url_of(self, arguments: list, index: int = 0):
         """The evaluated URL argument, and what it resolves to (see resolve_url)."""
-        value = evaluate_string(arguments[index][0], self.constants)
-        return value, resolve_url(arguments[index][0], value)
+        value = self.source.evaluate(*arguments[index])
+        return value, resolve_url(value)
 
-    def payload(self, arguments: list, method: str, resolved) -> dict:
-        return read_payload(arguments, method, resolved[1], self.constants)
+    def payload(self, arguments: list, method: Optional[str], resolved) -> dict:
+        seen_through = [(self.source.look_up(text, position), position) for text, position in arguments]
+        return read_payload(seen_through, method, resolved[1], self.source)
 
     def only_passes_path_along(self, value: Optional[str], position: int) -> bool:
         """True inside a request helper, which forwards a path it was given. The callers of the helper are checked instead."""
-        if PARAMETER_MARK not in (value or ""):
-            return False
-        if self._helper_spans is None:
-            self._helper_spans = wrapper_body_spans(self.masked)
-        return any(start <= position < end for start, end in self._helper_spans)
+        return PARAMETER_MARK in (value or "") and self.is_in_helper(position)
+
+    def is_in_helper(self, position: int) -> bool:
+        function = self.source.function_at(position)
+        rule = self.source.rules().get(function.start) if function else None
+        return rule is not None and rule.is_helper
 
     def local_names(self) -> Set[str]:
         if self._local_names is None:
@@ -209,7 +195,7 @@ class FileScan:
                 continue
             value, resolved = self.url_of(arguments)
             if resolved is None:
-                if is_url_variable(arguments[0][0]):
+                if is_url_variable(arguments[0][0]) or (value or "").startswith(CALL_MARK + "/"):
                     self.add(match.start())
             elif resolved != "" and not self.only_passes_path_along(value, match.start()):
                 verb = match.group(1).upper()
@@ -225,17 +211,52 @@ class FileScan:
             if not resolved:
                 self.add(match.start())
             elif not self.only_passes_path_along(value, match.start()):
-                method = read_method_option(arguments[1][0] if len(arguments) > 1 else "") or "GET"
+                method = self.option_method(arguments[1:])
                 self.add(match.start(), method=method, path=resolved[0], **self.payload(arguments, method, resolved))
 
+    def option_method(self, options: list) -> Optional[str]:
+        """GET without a method option, None when there is one that cannot be read."""
+        text = read_option(self.source, [option for option, _ in options], options[0][1]) if options else ""
+        return read_method(text) if text else "GET"
+
     def request_calls(self) -> None:
-        """axios({...}), client.request(...) and similar."""
+        """axios({url, method}), t.request({path, method}), requests.request('GET', url), AF.request(url, method: .post)."""
         for match in REQUEST_CALL.finditer(self.masked):
-            arguments = self.arguments(match)
-            found = read_request_call(arguments, self.constants) if arguments else None
-            if found is not None:
-                method, _, resolved = found
+            arguments = [] if match.end() - 1 in self.definitions else self.arguments(match)
+            if not arguments:
+                continue
+            first, position = arguments[0]
+            is_object = first.startswith("{")
+            if is_object:
+                values = dict(parse_object(first)[0])
+                url = values.get("url") or values.get("path")
+                if url is None:
+                    continue
+                method = self.option_method(arguments[:1])
+                arguments = [(url, position), arguments[0]]
+            elif read_method(first) and len(arguments) > 1:
+                method = read_method(first)
+                arguments = arguments[1:]
+            else:
+                method = self.option_method([option for option in arguments[1:] if re.match(r"\{|method\s*[:=]", option[0])])
+
+            value, resolved = self.url_of(arguments)
+            if self.only_passes_path_along(value, match.start()):
+                continue
+            if resolved:
                 self.add(match.start(), method=method, path=resolved[0], **self.payload(arguments, method, resolved))
+            elif is_object and resolved is None:
+                self.add(match.start())
+
+    def socket_calls(self) -> None:
+        """new WebSocket(url) and new EventSource(url). Both open with a GET."""
+        for match in SOCKET_CALL.finditer(self.masked):
+            arguments = self.arguments(match)
+            resolved = self.url_of(arguments)[1] if arguments else None
+            if resolved:
+                self.add(match.start(), method="GET", path=resolved[0])
+            elif resolved is None and arguments and is_url_variable(arguments[0][0]):
+                self.add(match.start())
 
     def annotation_calls(self) -> None:
         """Retrofit style: @GET("/books")."""
@@ -246,43 +267,72 @@ class FileScan:
                 self.add(match.start(), method=match.group(1), path=path)
 
     def operation_calls(self, known_operation_ids: Set[str], clients: Optional[List[str]]) -> None:
-        """Generated clients: api.listBooks(). A name that is not a known operation id is ignored."""
+        """api.listBooks(). The app's own function of that name decides the route. Without one the name is the operation id."""
         for match in ANY_METHOD_CALL.finditer(self.masked):
             name = match.group(1)
-            if name not in known_operation_ids:
+            rule = self.rules.get(name)
+            has_route = rule is not None and not rule.is_helper
+            if name not in known_operation_ids and not has_route:
                 continue
             strong = is_client_receiver(self.masked, match.start(), clients)
-            if name in self.local_names() and not strong:
-                continue
-            exact = strong and is_plain_client(self.masked, match.start())
-            self.add(match.start(), read_response=exact, operation_id=name, weak=not strong)
+            if has_route and strong and rule.template:
+                self.follow(rule, match, only_with_text=False)
+            elif name in known_operation_ids and (strong or name not in self.local_names()):
+                exact = strong and is_plain_client(self.masked, match.start())
+                self.add(match.start(), read_response=exact, operation_id=name, weak=not strong or has_route)
 
-    def wrapper_calls(self, wrappers: Dict[str, WrapperRule]) -> None:
-        """Calls to the app's own request helpers, like apiGet('/books')."""
-        names = "|".join(re.escape(name) for name in sorted(wrappers, key=len, reverse=True))
-        pattern = re.compile(rf"(?<![\w$])({names})\s*(?:<[^>()]*>)?\s*\(")
-        for match in pattern.finditer(self.masked):
-            if match.start() in self.seen or is_definition(self.masked, match.start()):
+    def own_function_calls(self) -> None:
+        """Calls to the app's own request helpers, like apiGet('/books'), and to functions that take a part of a route."""
+        for match in ANY_CALL.finditer(self.masked):
+            rule = self.rules.get(match.group(1))
+            if rule is None or match.end() - 1 in self.definitions or is_definition(self.masked, match.start()):
                 continue
-            rule = wrappers[match.group(1)]
-            arguments = self.arguments(match)
-            if len(arguments) <= rule.path_arg:
-                continue
-            _, resolved = self.url_of(arguments, rule.path_arg)
-            if resolved is None:
-                if is_url_variable(arguments[rule.path_arg][0]):
-                    self.add(match.start())
-            elif resolved != "":
-                method = self.wrapper_method(rule, arguments)
-                self.add(match.start(), method=method, path=resolved[0],
-                         **self.payload(arguments, method or "GET", resolved))
+            before = self.masked[max(0, match.start() - 5):match.start()]
+            on_an_object = before.endswith(".") and before not in ("this.", "self.")
+            if rule.is_helper:
+                self.helper_call(rule, match)
+            elif rule.template and not on_an_object:
+                self.follow(rule, match, only_with_text=True)
+
+    def helper_call(self, rule: WrapperRule, match) -> None:
+        arguments = self.arguments(match)
+        if len(arguments) <= rule.path_arg:
+            return
+        value, resolved = self.url_of(arguments, rule.path_arg)
+        if self.passes_to_helper(match.start()):
+            return
+        if resolved is None:
+            if is_url_variable(arguments[rule.path_arg][0]) or (value or "").startswith(CALL_MARK + "/"):
+                self.add(match.start())
+        elif resolved != "":
+            method = self.wrapper_method(rule, arguments)
+            self.add(match.start(), method=method, path=resolved[0], through=rule.name,
+                     **self.payload(arguments, method or "GET", resolved))
+
+    def passes_to_helper(self, position: int) -> bool:
+        """A helper that calls another helper only passes the path along too."""
+        function = self.source.function_at(position)
+        rule = self.rules.get(function.name) if function else None
+        return rule is not None and rule.is_helper
+
+    def follow(self, rule: WrapperRule, match, only_with_text: bool) -> None:
+        """A call to a function that knows its route. It is checked only when it fills in a part of that route,
+        because the request inside the function is checked anyway."""
+        arguments = [self.source.evaluate(*argument) for argument in self.arguments(match)]
+        filled = any(
+            int(index) < len(arguments) and ROUTE_WORD.match(arguments[int(index)] or "")
+            for index in SLOT.findall(rule.template)
+        )
+        resolved = resolve_url(route_of(rule, arguments))
+        if resolved and (filled or not only_with_text):
+            self.add(match.start(), method=rule.method, path=resolved[0], through=rule.name, only_follows=not filled)
 
     def wrapper_method(self, rule: WrapperRule, arguments: list) -> Optional[str]:
         """The helper's fixed method, unless the call passes one as an argument."""
         if rule.method_arg is not None and len(arguments) > rule.method_arg:
-            given = evaluate_string(arguments[rule.method_arg][0], self.constants)
-            if given and given.upper() in HTTP_METHODS:
-                return given.upper()
+            given = read_method(self.source.evaluate(*arguments[rule.method_arg]) or "")
+            if given:
+                return given
         return rule.method
 
 
@@ -297,25 +347,21 @@ def find_calls_in_text(
     clients: Optional[List[str]] = None,
     read_responses: bool = False,
 ) -> List[Call]:
-    scan = FileScan(text, surface, app, file, extension, read_responses)
+    scan = FileScan(text, surface, app, file, extension, wrappers, read_responses)
     scan.verb_calls()
     scan.fetch_calls()
     scan.request_calls()
+    scan.socket_calls()
     scan.annotation_calls()
     scan.operation_calls(known_operation_ids, clients)
-    if wrappers and any(name in text for name in wrappers):
-        scan.wrapper_calls(wrappers)
+    if scan.rules:
+        scan.own_function_calls()
     return sorted(scan.calls, key=lambda call: call.line)
 
 
-def find_wrapper_calls(
-    text: str, surface: str, app: str, file: str, wrappers: Dict[str, WrapperRule], extension: str = ".ts"
-) -> List[Call]:
-    if not wrappers or not any(name in text for name in wrappers):
-        return []
-    scan = FileScan(text, surface, app, file, extension)
-    scan.wrapper_calls(wrappers)
-    return scan.calls
+def find_function_rules(text: str, extension: str) -> List[WrapperRule]:
+    """What the functions of one file request. Rules with links still need link_rules."""
+    return list(open_source(text, extension).rules().values())
 
 
 DEFINITION_WORDS = ("function", "def", "fun", "func", "private", "public", "protected", "static", "async", "override", "get", "set")
@@ -326,147 +372,16 @@ def is_definition(masked: str, position: int) -> bool:
     return before.endswith(DEFINITION_WORDS) and not before.endswith(("await", ".get", ".set"))
 
 
-NEXT_FUNCTION = re.compile(r"\n\s*(?:export\s+|async\s+|public\s+|private\s+)*(?:function|def|fun|class)\s")
-
-
-def iter_definitions(masked: str):
-    """Yield (name, parameter text, body start) for every function the text defines."""
-    for pattern in WRAPPER_DEFINITIONS:
-        for match in pattern.finditer(masked):
-            if match.group(1) not in NOT_FUNCTION_NAMES:
-                yield match.group(1), match.group(2), match.end()
-
-
-def body_after(masked: str, start: int) -> str:
-    body = masked[start:start + 700]
-    next_function = NEXT_FUNCTION.search(body)
-    return body[:next_function.start()] if next_function else body
-
-
-def find_wrapper_definitions(text: str, extension: str) -> List[WrapperRule]:
-    """Find small functions that hand a path they were given on to a network call."""
-    if not HELPER_HINT.search(text):
-        return []
-
-    masked = mask_comments(text, extension)
-    constants = find_constants(masked)
-    rules: Dict[str, WrapperRule] = {}
-
-    for name, raw_parameters, start in iter_definitions(masked):
-        if name in WRAPPER_NAME_BLOCKED or name in rules:
-            continue
-        body = body_after(masked, start)
-        if NETWORK_WORDS.search(body) is None:
-            continue
-        parameters = read_parameter_names(raw_parameters)
-        if not parameters:
-            continue
-        rule = read_wrapper_body(name, parameters, body, constants)
-        if rule is not None:
-            rules[name] = rule
-
-    return list(rules.values())
-
-
-def wrapper_body_spans(masked: str) -> List[Tuple[int, int]]:
-    """Where in the text the bodies of request helpers are. Calls inside them only pass a path along."""
-    if not HELPER_HINT.search(masked):
-        return []
-    constants = find_constants(masked)
-    spans = []
-    for name, raw_parameters, start in iter_definitions(masked):
-        body = body_after(masked, start)
-        if NETWORK_WORDS.search(body) is None:
-            continue
-        parameters = read_parameter_names(raw_parameters)
-        if parameters and read_wrapper_body(name, parameters, body, constants) is not None:
-            spans.append((start, start + len(body)))
-    return spans
-
-
-def read_parameter_names(raw: str) -> List[str]:
-    names = []
-    for part in raw.replace("{", "").replace("}", "").split(","):
-        part = part.strip()
-        if not part or part in ("self", "cls", "this"):
-            continue
-        head = re.split(r"[:=]", part)[0].strip().rstrip("?")
-        words = head.split()
-        if not words:
-            continue
-        name = words[-1].lstrip("*&")
-        if name in ("self", "cls", "this"):
-            continue
-        names.append(name)
-    return names
-
-
-def read_wrapper_body(name: str, parameters: List[str], body: str, constants: Dict[str, str]) -> Optional[WrapperRule]:
-    """A request helper takes the path itself, like apiGet(path). A function that only puts an id
-    into a fixed path, like getBook(id), is an ordinary endpoint function and is not a helper."""
-    if NETWORK_WORDS.search(body) is None:
-        return None
-
-    url_expression = first_network_url(body)
-    if url_expression is None:
-        return None
-
-    path_arg = None
-    for index, parameter in enumerate(parameters):
-        if not re.search(rf"(?<![\w$]){re.escape(parameter)}(?![\w$])", url_expression):
-            continue
-        evaluated = evaluate_string(url_expression, {**constants, parameter: "\x01"})
-        if evaluated is not None and "\x01" in evaluated and not evaluated.split("\x01")[0].endswith("/"):
-            path_arg = index
-            break
-    if path_arg is None:
-        return None
-
-    method = None
-    method_arg = None
-    option = re.search(r"""method\s*[:=]\s*['"]?(?:HttpMethod\.|\.)?(\w+)""", body)
-    if option and option.group(1).upper() in HTTP_METHODS:
-        method = option.group(1).upper()
-    elif option and option.group(1) in parameters:
-        method_arg = parameters.index(option.group(1))
-    else:
-        verb = re.search(r"\.(get|post|put|patch|delete)\s*\(", body)
-        if verb:
-            method = verb.group(1).upper()
-        else:
-            hint = re.match(r"(?:api|http|do|send|raw|json)?_?(get|post|put|patch|delete)", name, re.I)
-            if hint:
-                method = hint.group(1).upper()
-    if method is None and method_arg is None and "method" in parameters:
-        method_arg = parameters.index("method")
-
-    return WrapperRule(name=name, method=method, path_arg=path_arg, method_arg=method_arg)
-
-
-def first_network_url(body: str) -> Optional[str]:
-    for match in re.finditer(r"(?:\bfetch|\.(?:get|post|put|patch|delete|request)|\baxios|\bky|\bgot)\s*(?:<[^>()]*>)?\s*\(", body):
-        arguments, end = scan_arguments(body, match.end())
-        if not arguments:
-            continue
-        first = arguments[0][0]
-        if first.startswith("{"):
-            pairs, _ = parse_object(first)
-            for key, value in pairs:
-                if key == "url":
-                    return value
-            continue
-        if re.match(r"^['\"]?(GET|POST|PUT|PATCH|DELETE)['\"]?$", first, re.I) and len(arguments) > 1:
-            return arguments[1][0]
-        return first
-    return None
-
-
-def resolve_url(expression: str, value: Optional[str]):
-    """Turn an evaluated expression into (path, query text), None when dynamic, '' when not a URL."""
+def resolve_url(value: Optional[str]):
+    """Turn an evaluated URL into (path, query text), None when dynamic, '' when not a URL."""
     if value is None or value.startswith(CALL_MARK):
         return None
-    query = value.split("?", 1)[1] if "?" in value else ""
-    path = normalize_path(value)
+    path_text, _, query = value.partition("?")
+    # In `/books${filters}` the last part can only be a query, a path would need a slash.
+    shorter = re.sub(rf"(?<=[\w{PARAMETER_MARK}]){PARAMETER_MARK}$", "", path_text)
+    if shorter.strip(PARAMETER_MARK) and shorter != path_text:
+        path_text, query = shorter, PARAMETER_MARK
+    path = normalize_path(path_text)
     if path is None:
         if PARAMETER_MARK in value and not re.search(r"[A-Za-z0-9]", value.replace(PARAMETER_MARK, "")):
             return None
@@ -481,51 +396,7 @@ def is_url_variable(expression: str) -> bool:
     return bool(URL_NAME_HINT.search(expression))
 
 
-def read_request_call(arguments, constants):
-    """axios.request({url, method}), t.request({path, method}), requests.request('GET', url), AF.request(url, method: .post)."""
-    first = arguments[0][0]
-
-    if first.startswith("{"):
-        pairs, _ = parse_object(first)
-        values = dict(pairs)
-        url = next((values[key] for key in ("url", "path") if key in values), None)
-        resolved = url and resolve_url(url, evaluate_string(url, constants))
-        if not resolved:
-            return None
-        return method_from_text(values.get("method", "")) or "GET", url, resolved
-
-    method_word = evaluate_string(first, constants)
-    if method_word and method_word.upper() in HTTP_METHODS and len(arguments) > 1:
-        resolved = resolve_url(arguments[1][0], evaluate_string(arguments[1][0], constants))
-        return (method_word.upper(), arguments[1][0], resolved) if resolved else None
-
-    resolved = resolve_url(first, evaluate_string(first, constants))
-    if not resolved:
-        return None
-    keyword = next((text for text, _ in arguments[1:] if re.match(r"^method\s*[:=]", text)), "")
-    return method_from_text(keyword.split(":", 1)[-1].split("=", 1)[-1]) or "GET", first, resolved
-
-
-def method_from_text(text: str) -> Optional[str]:
-    match = re.search(r"""['"]?\.?(?:HttpMethod\.)?([A-Za-z]+)['"]?\s*$""", text.strip())
-    if match and match.group(1).upper() in HTTP_METHODS:
-        return match.group(1).upper()
-    return None
-
-
-def read_method_option(options: str) -> Optional[str]:
-    options = options.strip()
-    if options.startswith("{"):
-        pairs, _ = parse_object(options)
-        for key, value in pairs:
-            if key == "method":
-                return method_from_text(value)
-        return None
-    match = re.search(r"""method\s*:\s*['"](\w+)['"]""", options)
-    return match.group(1).upper() if match else None
-
-
-def read_payload(arguments, method: str, query_text: str, constants) -> dict:
+def read_payload(arguments, method: Optional[str], query_text: str, source: SourceFile) -> dict:
     """Which body fields and query parameters does this call send?"""
     body_keys: Optional[Tuple[str, ...]] = None
     body_open = False
@@ -536,14 +407,17 @@ def read_payload(arguments, method: str, query_text: str, constants) -> dict:
         names, query_open = read_query_names(query_text)
         query_keys = tuple(names)
 
-    for position, (text, _) in enumerate(arguments[1:], start=1):
+    for index, (text, position) in enumerate(arguments[1:], start=1):
+        def keys_of(value, place=position):
+            return read_literal_keys(source.look_up(unwrap_encoder(value), place))
+
         keyword = re.match(r"^(\w+)\s*[=:](?!=)\s*(.*)$", text, re.S)
         if keyword and not text.startswith("{"):
             key, value = keyword.group(1), keyword.group(2)
             if key in BODY_KEYS:
-                body_keys, body_open = read_literal_keys(value, body_keys, body_open)
+                body_keys, body_open = keys_of(value)
             elif key in QUERY_KEYS:
-                query_keys, query_open = merge_keys(query_keys, query_open, read_literal_keys(value, None, False))
+                query_keys, query_open = merge_keys(query_keys, query_open, keys_of(value))
             continue
 
         literal = balanced_literal(unwrap_encoder(text))
@@ -556,21 +430,21 @@ def read_payload(arguments, method: str, query_text: str, constants) -> dict:
         if looks_like_options:
             for key in BODY_KEYS:
                 if key in values:
-                    body_keys, body_open = read_literal_keys(values[key], body_keys, body_open)
+                    body_keys, body_open = keys_of(values[key])
             for key in QUERY_KEYS:
                 if key in values:
-                    query_keys, query_open = merge_keys(query_keys, query_open, read_literal_keys(values[key], None, False))
-        elif position == 1 and method in ("POST", "PUT", "PATCH"):
+                    query_keys, query_open = merge_keys(query_keys, query_open, keys_of(values[key]))
+        elif index == 1 and method in ("POST", "PUT", "PATCH"):
             body_keys = tuple(key for key, _ in pairs)
             body_open = is_open
 
     return {"body_keys": body_keys, "body_open": body_open, "query_keys": query_keys, "query_open": query_open}
 
 
-def read_literal_keys(value: str, previous, previous_open: bool):
-    literal = balanced_literal(unwrap_encoder(value.strip()))
+def read_literal_keys(value: str) -> Tuple[Optional[Tuple[str, ...]], bool]:
+    literal = balanced_literal(value)
     if literal is None or not literal.startswith("{"):
-        return previous, previous_open
+        return None, False
     pairs, is_open = parse_object(literal)
     return tuple(key for key, _ in pairs), is_open
 
@@ -690,7 +564,7 @@ def normalize_path(raw_path: str) -> Optional[str]:
     """
     path = raw_path.replace(PARAMETER_MARK, "${}")
     path = path.split("?")[0].split("#")[0]
-    if path.startswith("http"):
+    if path.startswith(("http", "ws://", "wss://")):
         path = urlparse(path).path
     elif re.match(r"^(\$\{[^}]*\}|\$\w+)https?://", path):
         path = urlparse(re.sub(r"^(\$\{[^}]*\}|\$\w+)", "", path)).path

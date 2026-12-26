@@ -15,10 +15,13 @@ def check(
     surface_rules: Optional[dict] = None,
     deprecated_mode: str = "warn",
     partial: bool = False,
+    uses: Optional[Dict[str, List[str]]] = None,
+    internal: Optional[Dict[str, List[str]]] = None,
 ) -> CheckResult:
     """Compare calls with the specs.
 
     surface_rules maps a surface name to its SurfaceRules (business rules from the config).
+    uses maps a surface to other surfaces its apps may call too. internal maps a surface to paths the app answers itself.
     partial means only some files were scanned, so unused operations cannot be reported.
     """
     result = CheckResult(partial=partial)
@@ -28,14 +31,24 @@ def check(
         for operation in operations:
             result.used_by[operation] = []
 
+    allowed = {
+        surface: operations + [op for other in (uses or {}).get(surface, []) for op in operations_by_surface.get(other, [])]
+        for surface, operations in operations_by_surface.items()
+    }
+    checked_through = {(call.surface, call.through) for call in calls if call.through and not call.only_follows}
+
     for call in calls:
+        if call.path is not None and is_internal(call.path, (internal or {}).get(call.surface, [])):
+            result.internal_calls.append(call)
+            continue
+        callers_are_checked = (call.surface, call.inside) in checked_through
         if call.operation_id is not None:
-            matched = check_operation_call(call, operations_by_surface, result)
+            matched = check_operation_call(call, allowed[call.surface], operations_by_surface, result)
         elif call.path is not None:
-            matched = check_path_call(call, operations_by_surface, result, suggester)
+            matched = check_path_call(call, allowed[call.surface], operations_by_surface, result, suggester, callers_are_checked)
         else:
-            add_finding(result, "dynamic_url", "the URL is built at runtime, so it cannot be checked", call, "warning")
-            result.unchecked_calls.append(call)
+            if not callers_are_checked:
+                add_unchecked(result, "the URL is built at runtime, so it cannot be checked", call)
             continue
 
         for operation in matched:
@@ -45,15 +58,22 @@ def check(
         for operation, callers in result.used_by.items():
             if not callers:
                 result.findings.append(
-                    Finding("unused_operation", f"{describe(operation)} is not called by any app",
+                    Finding("unused_operation", f"{describe(operation)}: no caller found",
                             severity="warning", surface=operation.surface)
                 )
 
     return result
 
 
-def check_operation_call(call: Call, operations_by_surface: OperationsBySurface, result: CheckResult) -> List[Operation]:
-    for operation in operations_by_surface[call.surface]:
+def is_internal(path: str, internal: List[str]) -> bool:
+    """/posts covers /posts itself and everything below it. A * in a pattern stands for anything."""
+    return any(fnmatch.fnmatchcase(path, pattern) or path.startswith(pattern.rstrip("/") + "/") for pattern in internal)
+
+
+def check_operation_call(
+    call: Call, allowed: List[Operation], operations_by_surface: OperationsBySurface, result: CheckResult
+) -> List[Operation]:
+    for operation in allowed:
         if operation.operation_id == call.operation_id:
             result.used_by[operation].append(call)
             return [operation]
@@ -64,33 +84,52 @@ def check_operation_call(call: Call, operations_by_surface: OperationsBySurface,
     owners = surfaces_with_operation_id(call.operation_id, operations_by_surface)
     if owners:
         message = f"{call.operation_id}() is not in the '{call.surface}' spec, it belongs to: {', '.join(owners)}"
-        add_problem(result, "wrong_surface", message, call)
+        hint = "matched by its name. If it is your own function, add the folder that defines it to apps"
+        add_problem(result, "wrong_surface", message, call, hint=hint)
     else:
         message = f"{call.operation_id}() is in no spec"
         add_problem(result, "unknown_route", message, call)
     return []
 
 
-def check_path_call(call: Call, operations_by_surface: OperationsBySurface, result: CheckResult, suggester: RouteSuggester) -> List[Operation]:
-    same_path = [op for op in operations_by_surface[call.surface] if path_matches(op, call.path)]
+def check_path_call(
+    call: Call,
+    allowed: List[Operation],
+    operations_by_surface: OperationsBySurface,
+    result: CheckResult,
+    suggester: RouteSuggester,
+    callers_are_checked: bool,
+) -> List[Operation]:
+    same_path = [op for op in allowed if path_matches(op, call.path)]
     same_method = [op for op in same_path if call.method is None or op.method == call.method]
 
     if same_method:
         chosen = most_specific(same_method)
         for operation in (same_method if call.method is None else [chosen]):
             result.used_by[operation].append(call)
-        return [chosen]
+        return [] if call.only_follows else [chosen]
+    if call.only_follows:
+        return []
 
+    reachable = [op for op in allowed if call.method in (None, op.method) and may_reach(op, call.path)]
+    if reachable:
+        if not callers_are_checked:
+            for operation in reachable:
+                result.used_by[operation].append(call)
+            add_unchecked(result, "a part of the path is chosen at runtime, so it cannot be checked", call)
+        return []
+
+    method = call.method or "any method"
     owners = surfaces_with_route(call, operations_by_surface)
     if owners:
-        message = f"{call.method} {call.path} is not in the '{call.surface}' spec, it belongs to: {', '.join(owners)}"
+        message = f"{method} {call.path} is not in the '{call.surface}' spec, it belongs to: {', '.join(owners)}"
         add_problem(result, "wrong_surface", message, call)
     elif same_path:
-        allowed = ", ".join(sorted(op.method for op in same_path))
-        message = f"{call.method} {call.path} is not in the '{call.surface}' spec, this path only allows: {allowed}"
-        add_problem(result, "wrong_method", message, call, hint=f"use {allowed}")
+        methods = ", ".join(sorted(op.method for op in same_path))
+        message = f"{method} {call.path} is not in the '{call.surface}' spec, this path only allows: {methods}"
+        add_problem(result, "wrong_method", message, call, hint=f"use {methods}")
     else:
-        message = f"{call.method} {call.path} is not in any spec"
+        message = f"{method} {call.path} is not in any spec"
         guess = suggester.suggest(call)
         add_problem(result, "unknown_route", message, call, hint=f"did you mean {guess}?" if guess else "")
     return []
@@ -139,7 +178,7 @@ def check_path_parameters(call: Call, operation: Operation, result: CheckResult)
             continue
         problem = literal_does_not_fit(actual, parameter.type, parameter.format)
         if problem:
-            add_problem(result, "param_type_mismatch", f"{call.method} {call.path}: '{actual}' is {problem} for {{{parameter.name}}}", call)
+            add_problem(result, "param_type_mismatch", f"{operation.method} {call.path}: '{actual}' is {problem} for {{{parameter.name}}}", call)
 
 
 def literal_does_not_fit(value: str, type_name: str, format_name: str) -> str:
@@ -245,6 +284,17 @@ def path_matches(operation: Operation, call_path: str) -> bool:
     return bool(operation.base_path) and bool(pattern_for(operation.base_path + operation.path).match(call_path))
 
 
+def may_reach(operation: Operation, call_path: str) -> bool:
+    """Could `/jobs/{param}/{param}` be this operation, once the unknown parts are filled in?"""
+    call_parts = call_path.strip("/").split("/")
+    return any(
+        len(parts) == len(call_parts)
+        and parts[0] == call_parts[0]
+        and all(part == given or "{" in part or "{param}" in given for part, given in zip(parts, call_parts))
+        for parts in (path.strip("/").split("/") for path in (operation.path, operation.base_path + operation.path))
+    )
+
+
 @lru_cache(maxsize=None)
 def pattern_for(spec_path: str):
     parts = [
@@ -263,6 +313,11 @@ def add_finding(result: CheckResult, kind: str, message: str, call: Call, severi
     finding = Finding(kind, message, call.file, call.line, severity=severity, hint=hint, surface=call.surface, app=call.app)
     result.findings.append(finding)
     return finding
+
+
+def add_unchecked(result: CheckResult, message: str, call: Call) -> None:
+    add_finding(result, "dynamic_url", message, call, "warning")
+    result.unchecked_calls.append(call)
 
 
 def add_problem(result: CheckResult, kind: str, message: str, call: Call, hint: str = "") -> None:

@@ -46,6 +46,8 @@ quick start:
         methods: [GET]                   this app may only read
         forbid_tags: [admin]             never call operations with this tag
         forbid_paths: ["/internal/*"]    never call these paths
+      uses: [public]                     optional, other surfaces these apps may call too
+      internal: [/session]               optional, paths the app answers itself, not the server
   wrappers: {{apiGet: GET}}                optional, your own request helpers
   rules: {{deprecated: error}}             optional: off, warn (default) or error
   ignore: [vendor]                       optional, extra folder names to skip
@@ -196,7 +198,15 @@ def run_mcp(args) -> int:
 STANDALONE_COMMANDS = {"snippet": run_snippet, "init": run_init_command, "history": run_history, "mcp": run_mcp}
 
 
+def never_fail_on_print() -> None:
+    """An older Windows console cannot show every character. Print a code for those instead of stopping."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
+
+
 def main(argv: Optional[List[str]] = None) -> int:
+    never_fail_on_print()
     if (sys.argv[1:] if argv is None else argv) == []:
         return show_welcome()
     args = build_parser().parse_args(argv)
@@ -265,6 +275,8 @@ def run_check(args, config, operations_by_surface, result, baseline) -> int:
             f"{stats.wrappers_found} request helper(s) detected, {stats.seconds}s.",
             file=sys.stderr,
         )
+        if (args.cache or config.cache) and not stats.files_cached:
+            print("The cache was empty. It is filled now, so the next run is faster.", file=sys.stderr)
     if args.html:
         with open(args.html, "w", encoding="utf-8") as page:
             page.write(build_html(config, operations_by_surface, result))
@@ -285,7 +297,7 @@ def render_check(result, output_format: str) -> str:
 def run_diff(config, args) -> int:
     operations_by_surface, calls, _stats, _partial = collect(config)
     old = load_specs_at(config, args.against)
-    changes = diff_operations(old, operations_by_surface, calls)
+    changes = diff_operations(old, operations_by_surface, calls, config.uses, config.internal)
 
     if args.format == "json":
         print(json.dumps({"against": args.against, "changes": changes_to_dict(changes)}, indent=2))

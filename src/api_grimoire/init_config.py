@@ -65,7 +65,7 @@ def looks_like_openapi(path: str) -> bool:
         data = yaml.safe_load(text)
     except yaml.YAMLError:
         return False
-    return isinstance(data, dict) and isinstance(data.get("paths"), dict)
+    return isinstance(data, dict) and isinstance(data.get("paths"), dict) and bool(data["paths"])
 
 
 def find_apps(root: str, specs: List[str]) -> List[str]:
@@ -90,7 +90,10 @@ def is_inside(path: str, folder: str) -> bool:
 
 
 def source_folders_of(app: str) -> List[str]:
-    found = [os.path.join(app, name) for name in SOURCE_FOLDERS if os.path.isdir(os.path.join(app, name))]
+    """The usual source folders, plus the ones of packages kept inside the app, where API clients often live."""
+    packages = os.path.join(app, "packages")
+    inner = [os.path.join("packages", name, "src") for name in sorted(os.listdir(packages))] if os.path.isdir(packages) else []
+    found = [os.path.join(app, name) for name in (*SOURCE_FOLDERS, *inner) if os.path.isdir(os.path.join(app, name))]
     return found or [app]
 
 

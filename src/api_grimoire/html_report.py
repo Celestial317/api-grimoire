@@ -160,7 +160,7 @@ def route_label(operation: Operation) -> str:
 def call_label(call: Call) -> str:
     if call.operation_id:
         return f"{call.operation_id}()"
-    return f"{call.method} {call.path}"
+    return f"{call.method or 'any method'} {call.path}"
 
 
 def shorten(text: str) -> str:
@@ -179,7 +179,7 @@ def collect_details(
             lines.append(f"Called from {len(callers)} place(s):")
             lines.extend(f"  {call.file}:{call.line}" for call in callers)
         else:
-            lines.append("No app calls this.")
+            lines.append("No caller found.")
         details[key] = "\n".join(lines)
 
     for index, (call, finding) in enumerate(result.problem_calls):

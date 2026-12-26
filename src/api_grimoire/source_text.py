@@ -5,16 +5,35 @@ reads object literals and works out what string an expression builds.
 """
 
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 PARAMETER_MARK = "\x00"
 # A function result that starts a URL, like ${job(id)}/events. Unlike a base URL it is part of the path, so the path is unknown.
 CALL_MARK = "\x02"
+# \x01N\x01 stands for the Nth argument of a function, until a call fills it in.
+SLOT = re.compile("\x01(\\d+)\x01")
 BASE_URL_NAME = re.compile(r"base|host|origin|root|server|url|endpoint|domain", re.I)
 MAX_SCAN = 6000
+# Longer is no URL. It also stops a constant that mentions itself from growing without end.
+MAX_CONSTANT = 2000
+# A `template`, also when its ${...} parts hold strings, objects or other templates.
+TEMPLATE_STRING = (
+    r"`(?:\\.|\$\{(?:[^{}`]|`[^`]*`|\{[^{}]*\})*\}|\$(?!\{)|[^`\\$])*`"
+    r"|`(?:\\.|[^`\\])*`"
+)
+TEMPLATE = re.compile(TEMPLATE_STRING, re.S)
+INTERPOLATION = re.compile(r"\$\{((?:[^{}]|\{[^{}]*\})*)\}")
+
+# A JavaScript regex like /["']/ holds quotes that open no string. It can only stand where a value starts.
+REGEX_LITERAL = (
+    r"(?:(?<=[(,=:\[!&|?{;])|(?<=[(,=:\[!&|?{;]\s)|(?<=\breturn\s))/(?![/*])"
+    r"(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/[a-z]*"
+)
 
 C_STYLE_TOKENS = re.compile(
-    r"""//[^\n]*|/\*.*?\*/|\"\"\".*?\"\"\"|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`""",
+    REGEX_LITERAL
+    + r"""|//[^\n]*|/\*.*?\*/|\"\"\".*?\"\"\"|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|"""
+    + TEMPLATE_STRING,
     re.S,
 )
 PYTHON_TOKENS = re.compile(
@@ -85,6 +104,9 @@ def scan_arguments(text: str, start: int) -> Tuple[List[Tuple[str, int]], int]:
 
 def skip_string(text: str, index: int, limit: int) -> int:
     quote = text[index]
+    if quote == "`":
+        template = TEMPLATE.match(text, index, limit)
+        return template.end() if template else limit
     index += 1
     while index < limit:
         if text[index] == "\\":
@@ -92,7 +114,7 @@ def skip_string(text: str, index: int, limit: int) -> int:
             continue
         if text[index] == quote:
             return index + 1
-        if text[index] == "\n" and quote != "`":
+        if text[index] == "\n":
             return index
         index += 1
     return limit
@@ -154,7 +176,20 @@ CONSTANT_NAME = re.compile(r"""([A-Za-z_$][\w$]*)\s*(?::\s*[\w<>?\[\]., ]+?)?\s*
 STATEMENT_END = re.compile(r"[^\n;]*")
 
 
-def find_constants(masked_text: str) -> Dict[str, str]:
+def slot(index: int) -> str:
+    return f"\x01{index}\x01"
+
+
+def fill_slots(template: str, arguments: Sequence[Optional[str]]) -> str:
+    """Put the arguments of a call into a template. An argument that is missing or not a string stays unknown."""
+    def fill(match: "re.Match[str]") -> str:
+        index = int(match.group(1))
+        return (arguments[index] if index < len(arguments) else None) or PARAMETER_MARK
+
+    return SLOT.sub(fill, template)
+
+
+def find_constants(masked_text: str, known: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     """Collect names that are assigned a plain string, like const BASE = '/api'.
 
     A name assigned different strings in the same file is dropped, since it is ambiguous.
@@ -173,8 +208,8 @@ def find_constants(masked_text: str) -> Dict[str, str]:
         found: Dict[str, str] = {}
         ambiguous = set()
         for name, expression in candidates:
-            value = evaluate_string(expression, constants)
-            if value is None or not has_text(value):
+            value = evaluate_string(expression, {**constants, **(known or {})})
+            if value is None or not has_text(value) or len(value) > MAX_CONSTANT:
                 continue
             if name in found and found[name] != value:
                 ambiguous.add(name)
@@ -214,7 +249,11 @@ def evaluate_string(expression: str, constants: Dict[str, str]) -> Optional[str]
 
     while remaining:
         literal = STRING_LITERAL.match(remaining)
-        if literal:
+        if remaining[0] == "`":
+            end = skip_string(remaining, 0, len(remaining))
+            pieces.append(decode_string("", "`", remaining[1:end - 1], constants))
+            remaining = remaining[end:]
+        elif literal:
             pieces.append(decode_string(literal.group(1), literal.group(2), literal.group(3), constants))
             remaining = remaining[literal.end():]
         else:
@@ -227,11 +266,11 @@ def evaluate_string(expression: str, constants: Dict[str, str]) -> Optional[str]
                 name = re.split(r"\s*(?:\?\.|\.|!\.)\s*", chain.group(1))[-1]
                 remaining = remaining[chain.end():]
                 if remaining.startswith("("):
-                    _, end = scan_arguments(remaining, 1)
+                    arguments, end = scan_arguments(remaining, 1)
                     if end == -1:
                         return None
                     remaining = remaining[end + 1:]
-                    pieces.append(PARAMETER_MARK)
+                    pieces.append(call_value(name, arguments, constants) or PARAMETER_MARK)
                 else:
                     pieces.append(constants.get(name, PARAMETER_MARK))
             else:
@@ -255,6 +294,14 @@ def evaluate_string(expression: str, constants: Dict[str, str]) -> Optional[str]
     return joined[:1] + joined[1:].replace(CALL_MARK, PARAMETER_MARK)
 
 
+def call_value(name: str, arguments: List[Tuple[str, int]], constants: Dict[str, str]) -> Optional[str]:
+    """The path a small function like job(id) builds, when the file defines one. They are stored as 'job('."""
+    template = constants.get(name + "(")
+    if template is None:
+        return None
+    return fill_slots(template, [evaluate_string(text, constants) for text, _ in arguments])
+
+
 def decode_string(prefix: str, quote: str, body: str, constants: Dict[str, str]) -> str:
     is_python_format = "f" in prefix.lower()
     is_template = quote == "`" or (not prefix and quote in "\"'")
@@ -267,6 +314,11 @@ def decode_string(prefix: str, quote: str, body: str, constants: Dict[str, str])
             tail = re.split(r"[.]", inner)[-1]
             if tail in constants and "." in inner and inner.split(".")[0] in ("this", "self", "Config", "config"):
                 return constants[tail]
+        called = re.match(r"^(?:[\w$]+\.)*([\w$]+)\(", inner)
+        if called and inner.endswith(")"):
+            value = call_value(called.group(1), scan_arguments(inner, called.end())[0], constants)
+            if value is not None:
+                return value
         if "(" in inner and not BASE_URL_NAME.search(inner.split("(")[0]):
             return CALL_MARK
         return PARAMETER_MARK
@@ -274,7 +326,7 @@ def decode_string(prefix: str, quote: str, body: str, constants: Dict[str, str])
     if is_python_format:
         body = re.sub(r"\{([^{}]*)\}", lambda m: replace_expression(m.group(1)), body)
     if is_template:
-        body = re.sub(r"\$\{([^{}]*)\}", lambda m: replace_expression(m.group(1)), body)
+        body = INTERPOLATION.sub(lambda m: replace_expression(m.group(1)), body)
         body = re.sub(r"\\\(([^()]*)\)", lambda m: replace_expression(m.group(1)), body)
         body = re.sub(r"\$([A-Za-z_]\w*)", lambda m: replace_expression(m.group(1)), body)
     return body

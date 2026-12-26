@@ -30,7 +30,7 @@ ruff check src tests    # no lint errors
 
 ## Where things live
 
-The README has a table of every file and its one job. Adding support for a new way of calling an API usually means one method on `FileScan` in `call_finder.py` plus a test in `tests/test_call_finder.py`.
+The README has a table of every file and its one job. Adding support for a new way of calling an API usually means one method on `FileScan` in `call_finder.py` plus a test in `tests/test_call_finder.py`. How functions, scopes and variables are understood is in `functions.py`, tested in `tests/test_functions.py`.
 
 ## Reporting a bug
 

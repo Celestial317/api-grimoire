@@ -50,7 +50,7 @@ It gets worse when AI tools write the code. They rename a field, pick the wrong 
 | What breaks if I change or remove this route? | `api-grimoire impact listBooks` |
 | What will this spec change break? | `api-grimoire diff --against main` |
 | Does an app send the right body, query and path values? | `api-grimoire check` |
-| Which routes does no app use any more? | `api-grimoire check` (see the unused list) |
+| For which routes was no caller found? | `api-grimoire check` (a hint, not proof) |
 | Are the specs themselves consistent? | `api-grimoire lint` |
 | How do I get set up the first time? | `api-grimoire init` |
 
@@ -163,11 +163,12 @@ Problems (3)
   web/src/orders.ts:21  wrong_method   DELETE /api/v1/orders is not in the 'storefront' spec, this path only allows: GET, POST
   web/src/orders.ts:29  wrong_surface  removeBook() is not in the 'storefront' spec, it belongs to: backoffice
 
-Not called by any app (2)
-  [storefront] GET /shelf (getShelf) is not called by any app
-  [backoffice] GET /orders (listAllOrders) is not called by any app
+No caller found (2)
+  This is not proof that a route is unused: an app outside the config, or a call listed as not checked, may use it.
+  [storefront] GET /shelf (getShelf): no caller found
+  [backoffice] GET /orders (listAllOrders): no caller found
 
-Problems: 3. Could not check: 0. Not called by any app: 2.
+Problems: 3. Could not check: 0. No caller found: 2.
 ```
 
 How to read a problem line:
@@ -246,7 +247,7 @@ How it decides:
 2. It finds app folders by their project file: `package.json`, `pubspec.yaml`, `build.gradle`, `Package.swift`, `pyproject.toml` or `requirements.txt`. A folder that holds a spec is treated as the server and left out.
 3. It matches an app to a surface by shared words in the names. `storefront-release` matches `storefront-app.v1.yaml` because both contain storefront. Words like api, app, release and v1 are ignored.
 4. If one app fits two surfaces equally well, or no surface at all, it does not guess. It lists the leftover folders and asks you.
-5. In each app it picks the source folders (`src`, `app`, `lib`, `features`, `modules`, `pages`, `screens`) that exist. If none exist, it uses the whole app folder.
+5. In each app it picks the source folders (`src`, `app`, `lib`, `features`, `modules`, `pages`, `screens`) that exist, and `packages/*/src` inside the app, where a shared API client often lives. If none exist, it uses the whole app folder.
 6. It shows you the result and asks before writing.
 
 The file it writes is plain YAML with comments. Open it and fix anything that looks wrong.
@@ -273,7 +274,7 @@ api-grimoire check [--config FILE] [--strict] [--html FILE] [--format text|json|
 | `--update-baseline FILE` | Record today's findings in FILE and exit 0. |
 | `--history FILE` | Add this run to a log, see `history` below. |
 | `--jobs N` | Worker processes. Default is automatic: parallel from about 600 files. |
-| `--cache` | Remember unchanged files between runs. The cache lives in your user cache folder, never in your project. |
+| `--cache` | Remember unchanged files between runs. The first run fills the cache, the runs after it are faster. The cache lives in your user cache folder, never in your project. |
 | `--responses` | Also compare response fields the code reads with the spec. Experimental, off by default. |
 | `--stats` | Print how many files were read, how many came from the cache, and the time. |
 
@@ -380,7 +381,9 @@ ignore: [vendor]
 |---|---|
 | `surfaces` | Required. One entry per surface, with a name you choose. |
 | `surfaces.NAME.spec` | Required. Path to the OpenAPI file, a list of files, or a folder of them. Yaml and json both work, and `$ref` links into other files are followed. |
-| `surfaces.NAME.apps` | Required. One or more folders whose code must only call this surface. |
+| `surfaces.NAME.apps` | One or more folders whose code must only call this surface. Include the folder of your own API client. Leave `apps` out for a surface that is only named in `uses`. |
+| `surfaces.NAME.uses` | Optional. Other surfaces these apps may call too, see below. |
+| `surfaces.NAME.internal` | Optional. Paths the app answers itself, see below. |
 | `surfaces.NAME.rules` | Optional. Business rules for this surface, see [Business rules](#-business-rules). |
 | `wrappers` | Optional. Your own request helpers, see below. |
 | `clients` | Optional. Names that hold your generated API client, for example `[api, shop]`. |
@@ -395,6 +398,27 @@ ignore: [vendor]
 wrappers:
   apiGet: GET                         always GET, path is the first argument
   send: {method_arg: 0, path_arg: 1}  send('DELETE', '/books/3')
+```
+
+**An app that also calls a shared API.** A public website API, for example, is often called by several apps. Give it a surface of its own and name it in `uses`:
+
+```yaml
+surfaces:
+  storefront:
+    spec: openapi/storefront.yaml
+    apps: [web/src]
+    uses: [public]
+  public:
+    spec: openapi/public.yaml
+```
+
+**Paths that never reach the server.** Some apps route their own names inside the app: a screen asks for `/shelf`, and a file in the app turns that into the real call. Name those paths in `internal`, and they are skipped and counted in the summary. `/shelf` covers `/shelf` and everything below it.
+
+```yaml
+  backoffice:
+    spec: openapi/backoffice.yaml
+    apps: [admin/src]
+    internal: [/shelf, /session]
 ```
 
 **Skip one call.** Put a comment on the same line, or on the line above:
@@ -434,19 +458,19 @@ surfaces:
 | `rule_violation` | error | The call breaks one of your own rules, see [Business rules](#-business-rules). | Remove the call or change the rule. |
 | `deprecated_call` | warning | The call uses a deprecated operation. Set `rules.deprecated: error` to fail on it. | Move to the replacement. |
 | `unknown_response_field` | warning | The code reads a response field the spec does not have (`--responses`). | Fix the read or the spec. |
-| `dynamic_url` | warning | The URL is built at runtime, so it cannot be checked. | Not a failure unless you use `--strict`. |
-| `unused_operation` | warning | A spec operation that no app calls. | Candidate for removal, or an app missing from the config. |
+| `dynamic_url` | warning | The URL, or a part of its path, is built at runtime, so it cannot be checked. | Not a failure unless you use `--strict`. |
+| `unused_operation` | warning | No caller of this operation was found. This is not proof that it is unused. | Look for an app or a client folder missing from the config. Search the code and the server logs before you remove a route. |
 
 Errors make `check` exit 1. Warnings are shown and never fail the run. Calls that cannot be checked are reported as such. The tool never guesses.
 
 **The order of questions** for each call, first answer wins:
 
-1. Is it in the app's own surface? Fine, and the operation counts as used. Then the body, query, path values and your rules are checked.
+1. Is it in the app's own surface, or in one it `uses`? Fine, and the operation counts as used. Then the body, query, path values and your rules are checked.
 2. Is the same method and path in another surface? `wrong_surface`.
 3. Is the path in the app's own surface with a different method? `wrong_method`.
 4. Otherwise `unknown_route`.
 
-Body checks only run when the code writes the body as an object right in the call, like `axios.post('/books', { title, price })`. A body held in a variable, or one with a spread (`{ ...book }`), is never reported as missing fields.
+Body checks run when the body is an object in the call, like `axios.post('/books', { title, price })`, or a variable that is given one object and not changed after that. A body that is changed later, or built by a function, is left alone. One with a spread (`{ ...book }`) is never reported as missing fields.
 
 ---
 
@@ -479,7 +503,7 @@ This covers rules about **who may call what**. It does not know your domain rule
 
 | Part | What you see |
 |---|---|
-| **Graph** | Apps on the left, operations on the right, grouped by surface. Green lines are correct calls. Red lines go into red problem boxes. A dashed orange line is a call that could not be checked. Grey boxes are operations no app calls. |
+| **Graph** | Apps on the left, operations on the right, grouped by surface. Green lines are correct calls. Red lines go into red problem boxes. A dashed orange line is a call that could not be checked. Grey boxes are operations without a caller that was found. |
 | **Matrix** | One row per operation, one column per app. A green cell shows how many calls that app makes to it. A red cell is a problem. A dash means the app belongs to a different surface. |
 | **Details panel** | Click an operation, an app or a problem anywhere on the page. Both views highlight it and the yellow panel lists the files and lines. |
 
@@ -521,7 +545,8 @@ How to read it:
 | Calls | `storefront_app/src/catalog.ts:4` | The file and line of each call. |
 
 - The same operation id can exist in more than one surface. You get one block per surface.
-- An operation with no callers says so: changing it breaks nothing the tool can see.
+- An operation without callers says `No caller found`. That is not proof that nothing uses it.
+- When your app has its own client, you see both the request in the client and the screens that call it.
 - Give a route instead of an id if you prefer: `api-grimoire impact GET /orders`.
 - `--format json` gives the same answer as data.
 
@@ -602,7 +627,7 @@ api-grimoire check --baseline grimoire-baseline.json
 | Measure | What it does |
 |---|---|
 | Parallel reading | From about 600 files the files are read by several worker processes. Set `--jobs N` or `jobs:` in the config to choose. |
-| Cache | `--cache` (or `cache: true`) remembers the result for each file by its modified time and size, so a second run only reads files that changed. The cache is stored in your user cache folder (`API_GRIMOIRE_CACHE` overrides it) and nothing is ever written into your project. |
+| Cache | `--cache` (or `cache: true`) remembers the result for each file by its modified time and size, so a second run only reads files that changed. A new version of the tool starts with an empty cache. The cache is stored in your user cache folder (`API_GRIMOIRE_CACHE` overrides it) and nothing is ever written into your project. |
 | Changed files only | `--changed` reads only what git says changed. It is the right mode for a pre-commit hook. |
 | Skipped files | Files over 1.5 MB and minified files are skipped, and counted in `--stats`. |
 
@@ -691,19 +716,31 @@ Agents are best at writing code and worst at remembering every route. The tool g
 
 ## 🧬 How it finds calls
 
-It reads source files as text. There is no parser for each language, which is why one tool works for TypeScript, JavaScript, Dart, Kotlin, Swift, Java and Python alike. Three small steps replace what a parser would give:
+It reads source files as text. There is no parser for each language, which is why one tool works for TypeScript, JavaScript, Dart, Kotlin, Swift, Java and Python alike. Patterns only spot where a call might be. What the call means is worked out by these steps:
 
 1. **Comments are blanked out** by a pass that knows about strings, so a comment mark inside a URL is kept and a real comment never counts.
-2. **Strings are evaluated.** A constant like `const BASE = '/api'`, a template string, string joining with `+`, a Python f-string, Dart and Kotlin `$name` interpolation, Swift `\(name)`, and URL wrappers like `Uri.parse(...)` are all worked out into a path. A part that cannot be known becomes a path parameter.
-3. **Arguments and object literals are split** with a bracket-aware scanner, to read the method option, the body fields and the query parameters.
+2. **Brackets are paired** in one pass with a stack, so the tool knows exactly where every function and block ends.
+3. **Names are looked up by scope.** `url` or `body` means the nearest declaration around the call. If the variable is set twice or edited, the tool does not guess.
+4. **Strings are evaluated.** A constant like `const BASE = '/api'`, a template string, string joining with `+`, a Python f-string, Dart and Kotlin `$name` interpolation, Swift `\(name)`, and URL wrappers like `Uri.parse(...)` are all worked out into a path. A part that cannot be known becomes a path parameter.
+5. **Functions are followed** to the route they request, through other functions and other files of the same surface:
+
+```
+api.lendBook(id)  ──▶  act(id, 'lend')  ──▶  request({ method: 'POST', path: `/books/${id}/${action}` })
+                                                          │
+                                                          ▼
+                                                 POST /books/{id}/lend
+```
+
+The route your own function requests always wins over its name. If your `listBooks()` asks for `/staff/books`, that is what is checked, even when the spec has another operation called listBooks.
 
 | Pattern | Examples it understands |
 |---|---|
 | A verb call | `axios.get(BOOKS)`, `dio.post('/books', data: body)`, `requests.put(f'/books/{id}', json=body)`, `http.get(Uri.parse('$base/books'))` |
 | fetch and request | `fetch('/books', { method: 'POST' })`, `axios.request({ url, method })`, `session.request('PATCH', '/x')`, `AF.request(url, method: .post)` |
+| Sockets | `new WebSocket(url)` and `new EventSource(url)`, checked as a GET |
 | Annotations | Retrofit style `@GET("books/{id}")` |
 | A generated client call | `api.listBooks()`. Only names that are real operation ids count, and only on something that looks like an API client (a name containing api, client, sdk, service, http, backend, gateway, rpc or server). Set `clients:` to choose exactly. A method that your own file defines is never counted. |
-| Your own request helpers | Found by their definition, or named in `wrappers:` |
+| Your own functions | `apiGet('/books')`, `act(id, 'lend')`, `${bookPath(id)}/pages`. Found by their definition. An unusual request helper can be named in `wrappers:` |
 
 Rules for paths:
 
@@ -723,9 +760,11 @@ It does a lot with text, and a few things need a real language parser or a runni
 |---|---|
 | Text, not types | It cannot know the type of a variable. A call through an object with an unusual name needs `clients:`, a helper with an unusual shape needs `wrappers:`. |
 | Any verb call with a slash path counts | `thing.get('/something')` is treated as an API call even if it is really a map lookup. |
-| Body fields only when written in place | A body built in a variable, or with a spread, is not checked field by field. |
+| Bodies it can see in full | A body that is edited after it is made, or returned by a function such as a validator, is not checked field by field. |
+| No caller found is not proof | A route can be used by an app outside the config, by a call that could not be checked, or by a language feature the tool does not follow. |
+| It never calls your server | It compares code with the spec. Whether the server keeps to the spec needs a test that sends real requests. |
 | Response checks are heuristic | They only follow `const res = await call(...)` then `res.data.x` and a few similar forms, which is why they are off by default. |
-| URLs from outside the file | A URL assembled from another file's function, or from data, is reported as `dynamic_url`, not guessed. |
+| URLs from data | A constant or path builder imported from another file, or a URL from data, is reported as `dynamic_url`, not guessed. |
 | Routes, shapes and your rules | It does not check status codes, auth, or domain rules such as how long a refund is allowed. |
 | One base path | The first entry of `servers` is used. |
 | `init` guesses by name | If your folders and specs share no words, it asks you. |
@@ -740,6 +779,9 @@ It does a lot with text, and a few things need a real language parser or a runni
 | `spec file not found` or `app folder not found` | A path in the config is wrong. Paths are relative to the config file. Exit code 2. |
 | `has no paths section` | That file is not an OpenAPI file, or it keeps its routes in another file. |
 | The summary shows no calls at all | The finder did not recognise how your app calls the API. Check that the app folders in the config are right, then see How it finds calls. |
+| `wrong_surface` with the hint matched by its name | The call goes to your own client, and the folder that defines it is not in the config. Add it to `apps`, for example `packages/client/src`. |
+| Many `unknown_route` problems for names only your app knows | The app routes them itself. List them in `internal`. |
+| A shared API is reported as another surface | Add that surface to `uses`. |
 | Too many URLs that could not be checked | The app builds URLs at runtime. Not a failure unless you use `--strict`. |
 | A problem that is not a real API call | Probably a lookup like `map.get('/key')`. Rename the key, add `// grimoire-ignore` above it, or add the folder to `ignore`. |
 | A generated client call is not seen | The thing it is called on has an unusual name. Add it to `clients:` in the config. |
@@ -772,7 +814,8 @@ The code is small on purpose. One job per file:
 | `config.py` | Reads and checks `grimoire.yaml` |
 | `spec_reader.py` | OpenAPI files, with `$ref` links, into a list of operations |
 | `source_text.py` | Comment masking, argument and object reading, string evaluation |
-| `call_finder.py` | Source text into a list of calls, including request helpers |
+| `functions.py` | Where functions end, what is in scope, and which route each function requests |
+| `call_finder.py` | Source text into a list of calls |
 | `scanner.py` | Reads many files: parallel workers, cache, skipping |
 | `checker.py` | Matches calls to operations and produces the findings |
 | `suggest.py` | The did-you-mean route |

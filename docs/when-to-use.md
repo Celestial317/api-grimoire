@@ -13,7 +13,7 @@
 | Keeping a pre-commit hook fast on a big repo | `api-grimoire check --changed` |
 | Adopting it on a codebase with old problems | `api-grimoire check --update-baseline b.json`, then `--baseline b.json` |
 | Feeding results to a script or an editor | `--format json` or `--format sarif` |
-| Looking for dead endpoints | read the `unused_operation` part of `check` |
+| Looking for dead endpoints | read the `unused_operation` part of `check` as a hint, then confirm in the code and the server logs |
 | Showing the team how apps map to the API | `api-grimoire check --html report.html` |
 | Stopping bad calls reaching the repo | `api-grimoire snippet pre-commit` |
 

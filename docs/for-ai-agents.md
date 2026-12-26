@@ -17,7 +17,7 @@ Run `api-grimoire impact METHOD /path` or `api-grimoire impact operationId` befo
 1. Never invent a route or a field. Open the app's surface spec and use only operations and fields listed there.
 2. After editing client code, run `api-grimoire check` and fix every error it reports.
 3. A `wrong_surface` finding means the app is calling an operation it should not use. Remove or replace the call; do not edit the config to hide it.
-4. A `dynamic_url` finding means the tool could not check that call. Check it by hand against the spec.
+4. A `dynamic_url` finding means the tool could not check that call. Check it by hand against the spec. An `unused_operation` finding means no caller was found. It is not proof, so never delete a route because of it.
 5. Do not edit `grimoire.yaml`, add `grimoire-ignore` comments or record a baseline to make a finding disappear unless the user asked for it.
 6. Report the result in plain words: how many problems, which files.
 
@@ -56,8 +56,8 @@ On Windows Git Bash, a path argument starting with `/` can be rewritten by the s
 
 ## Running without installing
 
-With uv installed: `uvx api-grimoire check`. This downloads and runs the latest release in a temporary environment. (Until a release exists on pypi.org, install from TestPyPI instead.)
+With uv installed: `uvx api-grimoire check`. This downloads and runs the latest release in a temporary environment.
 
 ## Limits agents should know
 
-The tool finds calls by reading text. It does not know variable types, so a call through an oddly named client may be missed; the config key `clients` and `wrappers` fix that. A clean result means no call it could see breaks the spec, not that every call in the app is correct.
+The tool finds calls by reading text. It does not know variable types, so a call through an oddly named client may be missed; the config keys `clients` and `wrappers` fix that. List the folder of the app's own API client in `apps`, so its functions can be followed. A clean result means no call it could see breaks the spec, not that every call in the app is correct.

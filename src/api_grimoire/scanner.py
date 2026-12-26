@@ -14,15 +14,16 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple
 
+from . import __version__
 from .call_finder import (
-    WrapperRule,
     find_calls_in_text,
-    find_wrapper_definitions,
+    find_function_rules,
     list_source_files,
     read_source,
     to_report_path,
 )
 from .config import Config
+from .functions import WrapperRule, link_rules
 from .models import Call, ScanStats
 
 PARALLEL_FROM_FILES = 600
@@ -64,19 +65,18 @@ def scan_project(
     ids_key = hashlib.sha1(("|".join(sorted(known_operation_ids)) + "#" + ",".join(config.clients) + str(responses)).encode()).hexdigest()[:12]
 
     definitions = collect_in_chunks(file_jobs, worker_count, cache, "defs", ids_key, stats)
-    wrappers_by_app: Dict[Tuple[str, str], Dict[str, WrapperRule]] = {}
-    detected: Set[Tuple[str, str, str]] = set()
+    rules_by_surface: Dict[str, Dict[str, List[WrapperRule]]] = {}
     for job, rules in definitions:
-        known = wrappers_by_app.setdefault((job.surface, job.app), dict(config.wrappers))
-        for rule in rules:
-            if rule.name not in known:
-                known[rule.name] = rule
-                detected.add((job.surface, job.app, rule.name))
-    stats.wrappers_found = len(detected)
+        rules_by_surface.setdefault(job.surface, {})[job.path] = rules
+    linked = {surface: link_rules(rules, config.wrappers) for surface, rules in rules_by_surface.items()}
+    stats.wrappers_found = sum(
+        rule.is_helper and name not in config.wrappers for shared, _ in linked.values() for name, rule in shared.items()
+    )
 
-    wrapper_key = hashlib.sha1(repr(sorted((k, sorted(v)) for k, v in wrappers_by_app.items())).encode()).hexdigest()[:12]
-    scanned = collect_in_chunks(file_jobs, worker_count, cache, "calls", ids_key + wrapper_key, stats,
-                                known_operation_ids=known_operation_ids, wrappers_by_app=wrappers_by_app,
+    rules_key = hashlib.sha1(repr(sorted((s, sorted(shared.items()), sorted((f, sorted(r.items())) for f, r in own.items()))
+                                         for s, (shared, own) in linked.items())).encode()).hexdigest()[:12]
+    scanned = collect_in_chunks(file_jobs, worker_count, cache, "calls", ids_key + rules_key, stats,
+                                known_operation_ids=known_operation_ids, linked=linked,
                                 clients=config.clients, read_responses=responses)
 
     calls: List[Call] = []
@@ -164,12 +164,13 @@ def run_chunk(payload):
         extension = os.path.splitext(job.path)[1]
 
         if stage == "defs":
-            outputs.append((find_wrapper_definitions(text, extension), False))
+            outputs.append((find_function_rules(text, extension), False))
             continue
 
-        wrappers = context["wrappers_by_app"].get((job.surface, job.app), {})
+        shared, own = context["linked"][job.surface]
+        rules = {**shared, **own.get(job.path, {})}
         found = find_calls_in_text(
-            text, job.surface, job.app, job.shown, context["known_operation_ids"], wrappers, extension,
+            text, job.surface, job.app, job.shown, context["known_operation_ids"], rules, extension,
             context["clients"], context["read_responses"],
         )
         outputs.append((found, False))
@@ -188,6 +189,7 @@ def file_stamp(path: str) -> Optional[Tuple[int, int]]:
 class ScanCache:
     """Remembers what each file contained, keyed by its modified time and size.
 
+    A new version of the tool starts with an empty cache, because it may read the same file differently.
     It lives outside the projects, in the user cache folder, so nothing is ever written next to the code.
     """
 
@@ -199,7 +201,7 @@ class ScanCache:
         try:
             with open(self.path, "rb") as cache_file:
                 loaded = pickle.load(cache_file)
-            if isinstance(loaded, dict) and loaded.get("version") == 2:
+            if isinstance(loaded, dict) and loaded.get("version") == __version__:
                 self.entries = loaded["entries"]
         except Exception:
             self.entries = {}
@@ -223,6 +225,6 @@ class ScanCache:
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             with open(self.path, "wb") as cache_file:
-                pickle.dump({"version": 2, "entries": self.entries}, cache_file)
+                pickle.dump({"version": __version__, "entries": self.entries}, cache_file)
         except OSError:
             pass

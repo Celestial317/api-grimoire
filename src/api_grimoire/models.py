@@ -55,6 +55,10 @@ class Call:
     A call either has a path (a raw request like fetch("/books")),
     or an operation id (a generated client call like api.listBooks()),
     or neither when the URL is built at runtime.
+
+    inside is the function that holds the call. through is the app's own function that was called,
+    when the route was read from that function. only_follows means it adds a caller for impact, and
+    the request itself is checked where it is written.
     """
 
     surface: str
@@ -70,6 +74,9 @@ class Call:
     query_open: bool = False
     response_reads: Tuple[str, ...] = ()
     weak: bool = False
+    inside: str = ""
+    through: str = ""
+    only_follows: bool = False
 
 
 @dataclass(frozen=True)
@@ -101,3 +108,5 @@ class CheckResult:
     unchecked_calls: List[Call] = field(default_factory=list)
     stats: ScanStats = field(default_factory=ScanStats)
     partial: bool = False
+    internal_calls: List[Call] = field(default_factory=list)
+    notes: List[str] = field(default_factory=list)

@@ -3,8 +3,10 @@ import subprocess
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple
 
+from .call_finder import to_report_path
 from .checker import check
 from .config import Config, ConfigError
+from .init_config import SPEC_SUFFIXES, looks_like_openapi
 from .models import CheckResult, Operation
 from .scanner import scan_project
 from .spec_reader import read_spec
@@ -51,9 +53,20 @@ def collect(config: Config, options: Optional[RunOptions] = None):
 def run(config: Config, options: Optional[RunOptions] = None) -> Tuple[Dict[str, List[Operation]], CheckResult]:
     operations_by_surface, calls, stats, partial = collect(config, options)
     surface_rules = {surface.name: surface.rules for surface in config.surfaces}
-    result = check(operations_by_surface, calls, surface_rules, config.deprecated, partial=partial)
+    result = check(operations_by_surface, calls, surface_rules, config.deprecated, partial,
+                   config.uses, config.internal)
     result.stats = stats
+    if not partial:
+        result.notes = [f"{path} is an OpenAPI file next to your specs, but no surface uses it." for path in unlisted_specs(config)]
     return operations_by_surface, result
+
+
+def unlisted_specs(config: Config) -> List[str]:
+    """OpenAPI files beside the configured ones that the config does not mention."""
+    listed = {os.path.abspath(spec) for surface in config.surfaces for spec in surface.all_specs}
+    folders = {os.path.dirname(spec) for spec in listed if os.path.isfile(spec)}
+    beside = {os.path.join(folder, name) for folder in folders for name in os.listdir(folder) if name.endswith(SPEC_SUFFIXES)}
+    return [to_report_path(path, config.root) for path in sorted(beside - listed) if looks_like_openapi(path)]
 
 
 def changed_files(config: Config, ref: str) -> Optional[Set[str]]:
@@ -87,7 +100,8 @@ def walk_files(folder: str) -> List[str]:
 def git(folder: str, *arguments: str) -> Optional[str]:
     try:
         completed = subprocess.run(
-            ["git", "-C", folder, *arguments], capture_output=True, text=True, check=False, timeout=60
+            ["git", "-C", folder, "-c", "core.quotepath=off", *arguments],
+            capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=60,
         )
     except (OSError, subprocess.SubprocessError):
         return None

@@ -12,7 +12,7 @@ RULE_TEXT = {
     "wrong_surface": "The call uses an operation that belongs to another surface",
     "wrong_method": "The path exists, but not with this HTTP method",
     "dynamic_url": "The URL is built at runtime and could not be checked",
-    "unused_operation": "No app calls this operation",
+    "unused_operation": "No caller of this operation was found, which is not proof that it is unused",
     "unknown_field": "The request body sends a field the spec does not have",
     "missing_field": "The request body leaves out a required field",
     "readonly_field": "The request body sends a read-only field",
@@ -48,6 +48,7 @@ def check_to_json(result: CheckResult) -> str:
             "warnings": len(warnings_of(result)),
             "could_not_check": len(unchecked_of(result)),
             "unused_operations": len(unused_of(result)),
+            "internal_calls": len(result.internal_calls),
         },
         "stats": {
             "files_scanned": result.stats.files_scanned,
@@ -56,6 +57,7 @@ def check_to_json(result: CheckResult) -> str:
             "wrappers_detected": result.stats.wrappers_found,
             "seconds": result.stats.seconds,
         },
+        "notes": result.notes,
         "findings": [finding_to_dict(finding) for finding in result.findings],
     }
     return json.dumps(payload, indent=2)
